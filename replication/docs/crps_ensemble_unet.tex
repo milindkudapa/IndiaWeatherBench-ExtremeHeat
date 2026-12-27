@@ -1,0 +1,290 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage[hidelinks]{hyperref}
+
+\newcommand{\x}{\mathbf{x}}
+\newcommand{\z}{\mathbf{z}}
+\newcommand{\E}{\mathbb{E}}
+
+\title{A CRPS-Trained Ensemble UNet for Regional Weather Forecasting over India\\[4pt]
+\large Status report: IndiaWeatherBench replication and first improvement}
+\author{ML-Project}
+\date{14 October 2026 (updated with 2019 test results)}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+We study data-driven regional forecasting on IndiaWeatherBench (IMDAA reanalysis, $256\times256$
+grid at $0.12^\circ$, 6-hourly). After re-running the benchmark's boundary-forcing UNet under the
+paper's training settings, we turn the deterministic UNet into a stochastic ensemble model. Each
+member is the same network conditioned on a latent noise vector through feature-wise linear
+modulation (FiLM), and the model is fine-tuned with the almost-fair continuous ranked probability
+score (CRPS), following AIFS-CRPS, CRPS-LAM and Functional Generative Networks. The ensemble is
+initialised from the trained deterministic checkpoint so that it starts as exact copies of the
+baseline. After 12 of 20 fine-tuning epochs, the 2\,m temperature CRPS at 6\,h is about $40\%$
+below the deterministic model's, the spread/skill ratio is $0.8$, and the ensemble mean matches
+the baseline mean-squared error.
+\end{abstract}
+
+\section{Problem setup}
+
+\paragraph{Data.} IndiaWeatherBench provides IMDAA reanalysis on a $256\times256$ latitude/longitude
+grid ($6.0^\circ$--$36.72^\circ$N, $66.6^\circ$--$97.25^\circ$E, about $0.12^\circ$), every 6 hours.
+We use the benchmark's $V=39$ prognostic variables: 2\,m temperature (TMP), 10\,m winds (UGRD,
+VGRD), mean sea-level pressure (PRMSL), and geopotential height, temperature, zonal and meridional
+wind and relative humidity at 7 pressure levels (925, 850, 700, 600, 500, 250, 50\,hPa).
+Training uses 2000--2017 (20{,}031 time steps), validation 2018 (1{,}460) and testing 2019.
+
+\paragraph{Normalisation.} Each variable $v$ is standardised with its climatological mean $\mu_v$
+and standard deviation $\sigma_v$. One-step tendencies $\Delta\x = \x_{t+1}-\x_t$ are standardised
+separately with $\mu^\Delta_v,\sigma^\Delta_v$.
+
+\paragraph{Boundary forcing.} A limited-area model needs lateral boundary information. The benchmark
+overwrites a $b=10$ pixel frame with the true state after every step. With a boundary mask
+$\mathbf{m}\in\{0,1\}^{256\times256}$ ($1$ on the frame), a one-step forecast is
+\begin{equation}
+  \hat\x_{t+1} = \mathbf{m}\odot\x_{t+1} + (1-\mathbf{m})\odot
+  \Big[\x_t + \mu^\Delta + \sigma^\Delta\odot f_\theta(\x_{t-1},\x_t)\Big],
+  \label{eq:step}
+\end{equation}
+where $f_\theta$ predicts the standardised tendency from the two most recent states. Forecasts to
+120\,h roll Eq.~\eqref{eq:step} out autoregressively for 20 steps, feeding predictions back as inputs.
+
+\section{Replication summary}
+
+Earlier project results had not reproduced the paper. The causes we found were:
+(i) the analysis notebooks treated the network's standardised tendency as the full state, which
+invalidated every table built from them; (ii) the two models compared had different batch sizes and
+learning rates; (iii) no evaluation on the 2019 test set had been run; and (iv) ERA5-Land fluxes,
+which accumulate from 00\,UTC, were divided by 6\,h at every step.
+We retrained the UNet with the paper's settings (100 epochs, batch 32, AdamW, peak learning rate
+$2\times10^{-4}$, 10-epoch warmup and cosine decay, best-validation checkpoint).
+Table~\ref{tab:repl} gives the 2019 test errors. The retrain matches our earlier runs, but its error
+grows about twice as fast with lead time as the paper's, so the gap is not explained by training
+hyperparameters.
+
+\begin{table}[h]
+\centering
+\caption{Latitude-weighted RMSE on the 2019 test set, deterministic UNet with boundary forcing.
+Paper values are read off its Fig.~1 and are approximate.}
+\label{tab:repl}
+\begin{tabular}{llrrrr}
+\toprule
+Variable & Model & 6\,h & 24\,h & 72\,h & 120\,h \\
+\midrule
+TMP (K)      & paper, approx.           & 1.12 & 1.43 & 1.72 & 1.95 \\
+             & our baseline retrain      & 1.75 & 2.87 & 3.92 & 4.47 \\
+             & our ERA5-Land retrain     & 1.48 & 2.67 & 4.12 & 4.75 \\
+\midrule
+PRMSL (Pa)   & paper, approx.           & 63   & 90   & 115  & 135  \\
+             & our baseline retrain      & 84   & 152  & 229  & 278  \\
+\midrule
+HGT500 (m)   & paper, approx.           & 4.6  & 7.6  & 11.7 & 14.3 \\
+             & our baseline retrain      & 5.13 & 10.86 & 19.20 & 24.63 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+A GraphCast-style graph network (GraphLAM, 35.3M parameters) was also trained. It used gradient
+accumulation because only one sample per GPU fits in memory, which exposed a bug in the upstream
+learning-rate schedule: the schedule was sized in micro-batches and ignored accumulation, so with 16
+accumulation steps it ran 16 times too slowly and never reached its peak or decayed. The schedule now
+uses Lightning's count of optimizer steps, and every run prints the resolved schedule at startup.
+That GraphCast run is not used for comparison.
+
+\section{The CRPS-trained ensemble UNet}
+
+\subsection{Motivation}
+Mean-squared-error training gives the conditional mean, which is smooth, under-predicts extremes such
+as heatwaves, and provides no uncertainty. Since 2024 the largest documented gains in data-driven
+forecasting have come from probabilistic objectives: diffusion (GenCast), and CRPS training of
+networks with injected noise (AIFS-CRPS, operational at ECMWF since July 2025; CRPS-LAM for
+regional models; Functional Generative Networks in WeatherNext~2). CRPS training is attractive here
+because one forward pass produces one member, so an ensemble costs $M$ passes instead of the tens of
+denoising passes per member that diffusion needs.
+
+\subsection{Architecture}
+The backbone is the benchmark UNet: input projection of the $2V=78$ input channels to 64 channels,
+three resolutions with channel multipliers $(1,2,4)$, two residual blocks per resolution, a middle
+block, a symmetric decoder with skip connections, and a $3\times3$ output convolution to $V=39$
+standardised tendencies. Residual blocks use GroupNorm, GELU and two $3\times3$ convolutions.
+
+\paragraph{Latent conditioning.} Each member draws $\z\sim\mathcal{N}(\mathbf{0},I_{32})$. A
+two-layer MLP maps $\z$ to an embedding $\mathbf{e}\in\mathbb{R}^{128}$. Every one of the 17 residual
+blocks applies FiLM to its normalised hidden features $\mathbf{h}$ with a block-specific linear map
+$(\boldsymbol\gamma,\boldsymbol\beta)=W\mathbf{e}+\mathbf{c}$:
+\begin{equation}
+  \mathbf{h}' = (1+\boldsymbol\gamma)\odot\mathrm{GroupNorm}(\mathbf{h}) + \boldsymbol\beta .
+\end{equation}
+This is the same hook the benchmark's diffusion UNet uses for its noise level. A fresh $\z$ is drawn
+for every member and every autoregressive step, so trajectories decorrelate along the rollout.
+
+\paragraph{Initialisation.} $W$ and $\mathbf{c}$ start at zero, so $\boldsymbol\gamma=\boldsymbol\beta=0$
+and every member computes exactly the deterministic UNet. All other weights are loaded from the
+best-validation baseline checkpoint (epoch 71). We verified numerically that the initialised ensemble
+reproduces the deterministic output to $10^{-6}$. Fine-tuning then only has to learn the spread.
+The model has 37.17M parameters, of which 1.08M are new.
+
+\subsection{Training objective}
+For $M$ members $x_1,\dots,x_M$ and observation $y$ at one grid point, the fair CRPS estimator is
+\begin{equation}
+  \mathrm{fCRPS} = \frac{1}{M}\sum_{i=1}^{M}|x_i-y| - \frac{1}{M(M-1)}\sum_{i<j}|x_i-x_j| ,
+\end{equation}
+which is unbiased for the CRPS of the distribution the members are drawn from. The standard
+estimator uses $1/M^2$ instead of $1/(M(M-1))$. Following AIFS-CRPS we use the almost-fair CRPS,
+which interpolates the two coefficients:
+\begin{equation}
+  \mathrm{afCRPS}_\alpha = \frac{1}{M}\sum_{i}|x_i-y|
+  - \Big(\frac{\alpha}{M(M-1)} + \frac{1-\alpha}{M^2}\Big)\sum_{i<j}|x_i-x_j|,
+  \qquad \alpha = 0.95 .
+\end{equation}
+This equals the AIFS form with $\varepsilon=(1-\alpha)/M$. Lang et al.\ introduce it because it
+approximately removes the finite-ensemble bias of the standard score while avoiding a degeneracy of
+the fair CRPS in training. The pair sum is computed in
+$O(M\log M)$ with the sorted-order identity $\sum_{i<j}|x_i-x_j| = \sum_{k=1}^{M}(2k-M-1)\,x_{(k)}$.
+
+The loss is computed on standardised states after the boundary overwrite of Eq.~\eqref{eq:step}, so
+boundary pixels contribute zero. It is averaged over variables with equal weights, over the grid
+with latitude weights $w(\phi)=\cos\phi\,/\,\overline{\cos\phi}$, and over the batch.
+Training uses one-step forecasts.
+
+\subsection{Training configuration}
+\begin{table}[h]
+\centering
+\caption{Fine-tuning settings.}
+\begin{tabular}{ll}
+\toprule
+Initialisation & deterministic UNet, best-validation checkpoint (epoch 71) \\
+Members & $M=4$ in training, 8 in validation, 16 in testing \\
+Batch & 4 initial states $\times$ 4 members per GPU, 2 GPUs, 4 accumulation steps \\
+      & $=32$ initial states (128 member forecasts) per optimizer step \\
+Optimizer & AdamW, $\beta=(0.9,0.95)$, weight decay $10^{-5}$ \\
+Learning rate & linear warmup from $10^{-8}$ to $5\times10^{-5}$ over 1 epoch (626 steps), \\
+              & cosine decay to $10^{-8}$ by epoch 20 (12{,}520 steps) \\
+Precision & bf16 mixed precision, loss in float32 \\
+Model selection & lowest validation CRPS (12-step, 72\,h rollouts) \\
+Hardware & 2$\times$NVIDIA A40, about 58 minutes per epoch \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Evaluation metrics}
+For lead time $\tau$ and variable $v$ we report, in physical units:
+the latitude-weighted RMSE of the ensemble mean; the latitude-weighted fair CRPS; and the
+spread/skill ratio
+\begin{equation}
+  \mathrm{SSR} = \sqrt{\overline{w\,s^2}}\;\Big/\;\sqrt{\overline{w\,(\bar x - y)^2}},
+\end{equation}
+where $s^2$ is the unbiased ensemble variance, $\bar x$ the ensemble mean and the bar a mean over
+grid points and forecasts. A calibrated ensemble has $\mathrm{SSR}\approx1$; we do not apply the
+$\sqrt{(M+1)/M}$ finite-ensemble correction. For a deterministic forecast the CRPS equals the mean
+absolute error, which makes the two model types directly comparable.
+
+\section{Results so far}
+Table~\ref{tab:prog} shows validation (2018) metrics during fine-tuning.
+
+\begin{table}[h]
+\centering
+\caption{Validation 2018 during fine-tuning. CRPS$_{\mathrm{all}}$ and MSE$_{\mathrm{mean}}$ are in
+standardised units averaged over all variables and 12 rollout steps; TMP columns are at 6\,h.
+The deterministic CRPS is estimated as its mean absolute error, about $0.8\times$RMSE.}
+\label{tab:prog}
+\begin{tabular}{lccccc}
+\toprule
+Epoch & CRPS$_{\mathrm{all}}$ & MSE$_{\mathrm{mean}}$ & TMP RMSE (K) & TMP CRPS (K) & TMP SSR \\
+\midrule
+Deterministic baseline & --    & 0.0525 & 1.48 & $\approx 1.2$ & -- \\
+0                      & 0.179 & 0.0545 & 1.55 & 0.71 & 0.80 \\
+3                      & 0.178 & 0.0560 & 1.68 & 0.77 & 0.82 \\
+7                      & 0.173 & 0.0533 & 1.54 & 0.70 & 0.84 \\
+9                      & 0.171 & 0.0526 & 1.50 & 0.68 & 0.85 \\
+11                     & 0.170 & 0.0523 & 1.54 & 0.71 & 0.79 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The ensemble cuts TMP CRPS by about $40\%$ relative to the deterministic model and is close to
+calibrated, slightly underdispersed. The ensemble-mean error has reached the baseline's but not yet
+improved on it at 6\,h; ensemble means usually gain most at long lead times, which the 2019 test
+evaluation to 120\,h will measure. The remaining 8 epochs run under the decaying learning rate.
+
+\section{Test results (2019)}
+After 20 epochs we evaluated the best-validation checkpoint (epoch 16) on the 2019 test set with
+16 members and 20-step (120\,h) rollouts. Table~\ref{tab:test} compares the ensemble mean with the
+deterministic baseline it was initialised from.
+
+\begin{table}[h]
+\centering
+\caption{2019 test set, latitude-weighted RMSE. Deterministic baseline (epoch 71) versus the
+ensemble mean of the CRPS model (epoch 16, 16 members). Change in parentheses.}
+\label{tab:test}
+\begin{tabular}{lcccc}
+\toprule
+Variable & 6\,h & 24\,h & 72\,h & 120\,h \\
+\midrule
+TMP (K)      & 1.75 $\to$ 1.72 ($-1\%$) & 2.87 $\to$ 2.70 ($-6\%$) & 3.92 $\to$ 3.58 ($-9\%$) & 4.47 $\to$ 4.03 ($-10\%$) \\
+PRMSL (Pa)   & 84 $\to$ 83 ($-1\%$) & 152 $\to$ 142 ($-6\%$) & 229 $\to$ 197 ($-14\%$) & 278 $\to$ 234 ($-16\%$) \\
+HGT500 (m)   & 5.13 $\to$ 5.18 ($+1\%$) & 10.86 $\to$ 10.38 ($-4\%$) & 19.20 $\to$ 17.11 ($-11\%$) & 24.63 $\to$ 21.05 ($-15\%$) \\
+UGRD (m\,s$^{-1}$) & 1.03 $\to$ 1.05 ($+2\%$) & 1.51 $\to$ 1.46 ($-3\%$) & 1.99 $\to$ 1.76 ($-11\%$) & 2.23 $\to$ 1.90 ($-15\%$) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[h]
+\centering
+\caption{2019 test set, ensemble CRPS (physical units) and spread/skill ratio of the CRPS model.}
+\label{tab:testprob}
+\begin{tabular}{lcccccccc}
+\toprule
+ & \multicolumn{4}{c}{CRPS} & \multicolumn{4}{c}{SSR} \\
+\cmidrule(lr){2-5}\cmidrule(lr){6-9}
+Variable & 6\,h & 24\,h & 72\,h & 120\,h & 6\,h & 24\,h & 72\,h & 120\,h \\
+\midrule
+TMP (K)    & 0.82 & 1.23 & 1.61 & 1.85 & 0.77 & 0.99 & 0.96 & 0.92 \\
+PRMSL (Pa) & 41.9 & 67.0 & 92.4 & 111.0 & 0.65 & 0.95 & 1.00 & 0.96 \\
+HGT500 (m) & 2.69 & 5.24 & 8.64 & 10.65 & 0.82 & 1.12 & 1.16 & 1.07 \\
+UGRD (m\,s$^{-1}$) & 0.52 & 0.70 & 0.85 & 0.92 & 0.79 & 0.94 & 0.96 & 0.96 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The ensemble mean improves on the deterministic model at every lead time beyond 6\,h, by 3--6\% at
+24\,h and 9--16\% at 120\,h, and is equal at 6\,h. The ensemble is close to calibrated from 24\,h on
+($\mathrm{SSR}=0.92$--$1.16$) and underdispersed at 6\,h ($0.65$--$0.82$), when the members have had
+only one step to diverge. The model remains well behind the paper's deterministic UNet
+(TMP 1.12, 1.43, 1.72, 1.95\,K), so the gain is relative to our own pipeline.
+
+\section{Next steps}
+\begin{enumerate}
+  \item Compute the deterministic model's CRPS (its MAE) on 2019 for a direct probabilistic comparison.
+  \item Add heat-specific verification: exceedance probabilities and Brier scores at 40 and
+        $45^\circ$C, hit and false-alarm rates, and bias on hot days over the north-west heat belt.
+  \item Multi-step rollout fine-tuning (2 to 4 steps) to slow error growth.
+  \item Extreme-weighted TMP loss terms, and static inputs (orography, land mask, time of day and year).
+  \item Swap the UNet for a stronger backbone (graph transformer or windowed transformer) under the
+        same CRPS objective.
+\end{enumerate}
+
+\section*{References}
+\begin{itemize}
+  \item T.~Nguyen et al. IndiaWeatherBench: A dataset and benchmark for data-driven regional weather
+        forecasting over India. arXiv:2509.00653, 2025.
+  \item S.~Lang et al. AIFS-CRPS: Ensemble forecasting using a model trained with a loss function
+        based on the continuous ranked probability score. arXiv:2412.15832, 2024.
+  \item E.~Larsson et al. CRPS-LAM: Probabilistic regional weather forecasting with continuous ranked
+        probability score. arXiv:2510.09484, 2025.
+  \item F.~Alet et al. Skillful joint probabilistic weather forecasting from marginals.
+        arXiv:2506.10772, 2025.
+  \item E.~Larsson et al. Diffusion-LAM: Probabilistic limited area weather forecasting with
+        diffusion. arXiv:2502.07532, 2025.
+  \item I.~Price et al. Probabilistic weather forecasting with machine learning (GenCast).
+        Nature 637, 2025.
+  \item C.~A.~T.~Ferro. Fair scores for ensemble forecasts. Q.~J.~R.~Meteorol.~Soc. 140, 2014.
+  \item E.~Perez et al. FiLM: Visual reasoning with a general conditioning layer. AAAI, 2018.
+\end{itemize}
+
+\end{document}

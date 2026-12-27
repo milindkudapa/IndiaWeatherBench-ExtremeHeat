@@ -1,0 +1,80 @@
+\relax 
+\citation{lam2023graphcast}
+\citation{bi2023pangu}
+\citation{pathak2022fourcastnet}
+\citation{indiaweatherbench2024}
+\@writefile{toc}{\contentsline {section}{\numberline {1}Introduction}{1}}
+\newlabel{sec:intro}{{1}{1}}
+\citation{rasp2020weatherbench}
+\citation{bi2023pangu}
+\citation{lam2023graphcast}
+\citation{seneviratne2010investigating}
+\citation{koster2004regions}
+\citation{indiaweatherbench2024}
+\citation{munoz2021era5land}
+\@writefile{toc}{\contentsline {section}{\numberline {2}Related Work}{2}}
+\newlabel{sec:related}{{2}{2}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {2.1}Data-Driven Weather Forecasting}{2}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {2.2}Land-Atmosphere Coupling}{2}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {2.3}Regional Forecasting Benchmarks}{2}}
+\@writefile{toc}{\contentsline {section}{\numberline {3}Data}{2}}
+\newlabel{sec:data}{{3}{2}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {3.1}IMDAA Reanalysis}{2}}
+\citation{ronneberger2015unet}
+\@writefile{lof}{\contentsline {figure}{\numberline {1}{\ignorespaces Static fields defining the spatial domain. Left: Terrain height showing the Himalayas in the north (reaching 5800m) and the Western Ghats along the west coast. Right: Land cover fraction distinguishing land (55.2\%) from ocean regions. These fields are included as static inputs to provide topographic context.}}{3}}
+\newlabel{fig:static_fields}{{1}{3}}
+\@writefile{lot}{\contentsline {table}{\numberline {1}{\ignorespaces Summary of input variables}}{3}}
+\newlabel{tab:variables}{{1}{3}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {3.2}ERA5-Land Integration}{3}}
+\@writefile{toc}{\contentsline {section}{\numberline {4}Methodology}{3}}
+\newlabel{sec:method}{{4}{3}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {4.1}Model Architecture}{3}}
+\@writefile{lof}{\contentsline {figure}{\numberline {2}{\ignorespaces ERA5-Land surface variables integrated into the model. Top row: Soil moisture in two layers showing vertical moisture profile and their difference. Bottom row: Surface heat fluxes (latent and sensible) and total leaf area index from high and low vegetation. These variables provide critical land-surface context for atmospheric predictions.}}{4}}
+\newlabel{fig:era5land_vars}{{2}{4}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {4.2}Boundary Forcing}{4}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {4.3}Training Configuration}{4}}
+\@writefile{lot}{\contentsline {table}{\numberline {2}{\ignorespaces Baseline UNet RMSE by lead time}}{5}}
+\newlabel{tab:baseline_results}{{2}{5}}
+\@writefile{lof}{\contentsline {figure}{\numberline {3}{\ignorespaces RMSE degradation with forecast lead time for key variables. The baseline UNet shows consistent error growth across all variables, with temperature RMSE increasing from 1.44K at 6h to 3.66K at 72h. Normalized growth rates (bottom right) show similar degradation patterns across variables.}}{5}}
+\newlabel{fig:rmse_leadtime}{{3}{5}}
+\@writefile{toc}{\contentsline {section}{\numberline {5}Experiments and Results}{5}}
+\newlabel{sec:results}{{5}{5}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {5.1}Baseline Model Performance}{5}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {5.2}ERA5-Land Integration Results}{5}}
+\@writefile{lof}{\contentsline {figure}{\numberline {4}{\ignorespaces Temperature prediction comparison at peak heat wave (May 29, 2019). Top row: ground truth (left), baseline model (center), ERA5-Land model (right). Bottom row: prediction errors for both models and error difference map. Green regions in the difference map indicate where ERA5-Land reduces error. The ERA5-Land model achieves 7.9\% RMSE improvement and benefits 68.6\% of spatial locations.}}{6}}
+\newlabel{fig:temp_comparison}{{4}{6}}
+\@writefile{lot}{\contentsline {table}{\numberline {3}{\ignorespaces Model comparison: Baseline vs ERA5-Land}}{6}}
+\newlabel{tab:comparison}{{3}{6}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {5.3}Heat Wave Case Study}{6}}
+\@writefile{lof}{\contentsline {figure}{\numberline {5}{\ignorespaces Multi-variable RMSE comparison between baseline and ERA5-Land models. Green indicates ERA5-Land improvement, red indicates degradation. Temperature shows the clearest benefit from land-surface data integration, while some upper-air variables show mixed results.}}{7}}
+\newlabel{fig:var_comparison}{{5}{7}}
+\@writefile{toc}{\contentsline {section}{\numberline {6}Causal Inference Analysis}{7}}
+\newlabel{sec:causal}{{6}{7}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {6.1}Ablation Study}{7}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {6.2}Correlation Analysis}{7}}
+\@writefile{lof}{\contentsline {figure}{\numberline {6}{\ignorespaces Heat wave event characterization (May 25 -- June 1, 2019). Top left: Temporal evolution showing peak on May 29. Top right: Spatial temperature pattern at peak. Bottom: Extreme heat regions and temperature distribution. The event provides a challenging test case for model evaluation under extreme conditions.}}{8}}
+\newlabel{fig:heatwave}{{6}{8}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {6.3}Physical Interpretation}{8}}
+\@writefile{lof}{\contentsline {figure}{\numberline {7}{\ignorespaces Feature importance via ablation study. Left: Impact of removing each ERA5-Land variable on temperature prediction (higher = more important). Right: Ranked importance showing sensible heat flux (sshf) as the most critical variable, followed by deep soil moisture (swvl2). The ranking reveals that surface energy budget information dominates the model's use of land-surface data.}}{9}}
+\newlabel{fig:ablation}{{7}{9}}
+\@writefile{toc}{\contentsline {section}{\numberline {7}Discussion}{9}}
+\newlabel{sec:discussion}{{7}{9}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {7.1}Value of Land-Surface Data}{9}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {7.2}Limitations}{9}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {7.3}Future Directions}{9}}
+\bibstyle{plain}
+\@writefile{lof}{\contentsline {figure}{\numberline {8}{\ignorespaces Correlation matrix between ERA5-Land surface inputs and predicted atmospheric variables. The heatmap shows spatial-mean correlations averaged across samples and locations. Weak but consistent correlations suggest subtle but measurable land-atmosphere coupling captured by the model.}}{10}}
+\newlabel{fig:correlation}{{8}{10}}
+\@writefile{toc}{\contentsline {section}{\numberline {8}Conclusion}{10}}
+\newlabel{sec:conclusion}{{8}{10}}
+\bibcite{bi2023pangu}{Bi et al., 2023}
+\bibcite{indiaweatherbench2024}{IndiaWeatherBench, 2024}
+\bibcite{koster2004regions}{Koster et al., 2004}
+\bibcite{lam2023graphcast}{Lam et al., 2023}
+\bibcite{munoz2021era5land}{Muñoz-Sabater et al., 2021}
+\bibcite{pathak2022fourcastnet}{Pathak et al., 2022}
+\bibcite{rasp2020weatherbench}{Rasp et al., 2020}
+\bibcite{ronneberger2015unet}{Ronneberger et al., 2015}
+\bibcite{seneviratne2010investigating}{Seneviratne et al., 2010}
+\@writefile{lof}{\contentsline {figure}{\numberline {9}{\ignorespaces Spatial distribution of temperature error improvement. Left: Absolute error from baseline model. Right: Error reduction map (green = ERA5-Land better, red = baseline better). The ERA5-Land model shows widespread improvements across the domain, particularly in southern coastal regions where land-atmosphere coupling is strongest.}}{11}}
+\newlabel{fig:spatial_improvement}{{9}{11}}

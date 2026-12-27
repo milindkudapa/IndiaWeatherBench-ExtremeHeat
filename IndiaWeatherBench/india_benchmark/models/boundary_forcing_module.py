@@ -1,6 +1,9 @@
 from typing import List
+import math
 import torch
 from lightning import LightningModule
+from lightning.pytorch.utilities import rank_zero_info
+from torch.utils.checkpoint import checkpoint
 from india_benchmark.utils.forecast_metrics import lat_weighted_mse, lat_weighted_rmse
 from india_benchmark.utils.lr_scheduler import LinearWarmupCosineAnnealingLR
 
@@ -25,15 +28,41 @@ class BoundaryForcingModule(LightningModule):
         warmup_start_lr: float = 1e-8,
         eta_min: float = 1e-8,
         ema_decay: float = 0.999,
+        # optional: start from the net.* weights of a trained checkpoint (fine-tuning)
+        init_from_ckpt: str = "",
+        # optional: recompute each rollout step's activations in backward (multi-step training)
+        rollout_checkpointing: bool = False,
     ):
         super().__init__()
         self.save_hyperparameters(ignore=["net"])
         self.net = net
+        if init_from_ckpt:
+            self.load_deterministic_weights(init_from_ckpt)
 
         boundary_mask = self.get_boundary_mask(img_size, boundary_pixels) # (h, w)
         self.register_buffer("boundary_mask", boundary_mask, persistent=False) # 1 for border
         self.register_buffer("interior_mask", 1.0 - boundary_mask, persistent=False)  # 1 for non-border
     
+    def load_deterministic_weights(self, ckpt_path: str):
+        """Load the `net.*` weights of a BoundaryForcingModule checkpoint. Only tensors that the net
+        lists in `conditioning_param_keys` (ensemble latent/FiLM layers) may be missing. Harmless on
+        resume: Lightning restores the full state afterwards."""
+        sd = torch.load(ckpt_path, map_location="cpu", weights_only=False)["state_dict"]
+        net_sd = {k[len("net."):]: v for k, v in sd.items() if k.startswith("net.")}
+        res = self.net.load_state_dict(net_sd, strict=False)
+        new_keys = getattr(self.net, "conditioning_param_keys", ["map_latent.", ".noise_affine."])
+        is_new = lambda k: any(s in k for s in new_keys)
+        bad_missing = [k for k in res.missing_keys if not is_new(k)]
+        if res.unexpected_keys or bad_missing:
+            raise RuntimeError(
+                f"init_from_ckpt={ckpt_path} does not match the net: "
+                f"unexpected={list(res.unexpected_keys)[:5]} missing={bad_missing[:5]}"
+            )
+        rank_zero_info(
+            f"Initialised {len(net_sd)} net tensors from {ckpt_path}; "
+            f"{len(res.missing_keys)} conditioning tensors stay at their init"
+        )
+
     def get_boundary_mask(self, img_size, boundary_pixels):
         # 1 for border, 0 for interior
         h, w = img_size
@@ -66,8 +95,12 @@ class BoundaryForcingModule(LightningModule):
         pred_steps = true_states.shape[1]
         prediction_list = []
 
+        ckpt = self.hparams.get("rollout_checkpointing", False) and torch.is_grad_enabled()
         for i in range(pred_steps):
-            pred_state = self.predict_step(init_states) # (B, C, H, W)
+            if ckpt:  # exact: no dropout, per-sample norms; keeps one step's activations alive
+                pred_state = checkpoint(self.predict_step, init_states, use_reentrant=False)
+            else:
+                pred_state = self.predict_step(init_states) # (B, C, H, W)
             # Overwrite border with true state
             border_state = true_states[:, i] # (B, C, H, W)
             new_state = self.boundary_mask * border_state + self.interior_mask * pred_state
@@ -164,12 +197,27 @@ class BoundaryForcingModule(LightningModule):
             weight_decay=1e-5
         )
 
-        n_steps_per_machine = len(self.trainer.datamodule.train_dataloader())
-        n_steps = int(n_steps_per_machine / (self.trainer.num_devices * self.trainer.num_nodes))
+        # Schedule lengths in *optimizer steps*. estimated_stepping_batches accounts for the DDP
+        # world size, accumulate_grad_batches and limit_train_batches. The previous formula
+        # len(train_dataloader()) / (num_devices * num_nodes) counted micro-batches and ignored
+        # gradient accumulation, which made the schedule accumulate_grad_batches times too slow.
+        total_steps = self.trainer.estimated_stepping_batches
+        if not math.isfinite(total_steps):
+            raise ValueError("configure_optimizers needs trainer.max_epochs (or max_steps) to size the LR schedule")
+        total_steps = int(total_steps)
+        n_epochs = self.trainer.max_epochs if (self.trainer.max_epochs or 0) > 0 else self.hparams.max_epochs
+        steps_per_epoch = max(1, total_steps // max(1, n_epochs))
+        warmup_steps = min(self.hparams.warmup_epochs * steps_per_epoch, max(total_steps - 1, 1))
+        rank_zero_info(
+            f"LR schedule: {steps_per_epoch} optimizer steps/epoch x {n_epochs} epochs = {total_steps} steps, "
+            f"warmup {warmup_steps} steps, peak lr {self.hparams.lr} "
+            f"(accumulate_grad_batches={getattr(self.trainer, 'accumulate_grad_batches', '?')}, "
+            f"world_size={getattr(self.trainer, 'world_size', '?')})"
+        )
         lr_scheduler = LinearWarmupCosineAnnealingLR(
             optimizer,
-            self.hparams.warmup_epochs * n_steps,
-            self.hparams.max_epochs * n_steps,
+            warmup_steps,
+            total_steps,
             self.hparams.warmup_start_lr,
             self.hparams.eta_min,
         )

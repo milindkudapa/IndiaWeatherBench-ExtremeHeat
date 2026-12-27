@@ -18,6 +18,7 @@ class IndiaDataset(Dataset):
         n_output_steps=1,
         predict_diff=False,
         return_filename=False,
+        sidecar_path=None,
     ):
         """
         Args:
@@ -43,8 +44,34 @@ class IndiaDataset(Dataset):
         self.n_output_steps = n_output_steps
         self.predict_diff = predict_diff
         self.return_filename = return_filename
+        # Optional directory of companion h5 files (same basenames) holding extra variables, e.g. the
+        # ERA5-Land fields. A variable present in the companion file takes precedence over the main file.
+        self.sidecar_path = sidecar_path
         h5_files = glob(os.path.join(dataset_path, "*.h5"))
         self.h5_files = sorted(h5_files)
+        self.check_time_gaps()
+
+    def check_time_gaps(self):
+        """Fail if consecutive files are not data_freq hours apart. Windows are built from index-adjacent
+        files, so a missing file silently turns a 6 h target into a 12 h (or longer) one. The original
+        extraction of the train split lost 6,269 of 26,300 files this way (replication/results/
+        pipeline_gap_audit.md). Set IWB_ALLOW_TIME_GAPS=1 to bypass for the old, gapped trees."""
+        import re, datetime
+        stamps = []
+        for f in self.h5_files:
+            m = re.match(r"(\d{4})-(\d{2})-(\d{2})_(\d{2})\.h5$", os.path.basename(f))
+            if m is None:
+                return  # unknown naming scheme, nothing to check
+            y, mo, d, h = map(int, m.groups())
+            stamps.append(datetime.datetime(y, mo, d) + datetime.timedelta(hours=self.data_freq * h))
+        step = datetime.timedelta(hours=self.data_freq)
+        gaps = sum(1 for a, b in zip(stamps, stamps[1:]) if b - a != step)
+        if gaps and os.environ.get("IWB_ALLOW_TIME_GAPS", "") != "1":
+            raise RuntimeError(
+                f"{os.path.dirname(self.h5_files[0])}: {gaps} of {len(stamps) - 1} consecutive file pairs "
+                f"are not {self.data_freq} h apart; the split is incomplete. Repair it (see replication/scripts/"
+                f"repair_train_split.sbatch) or set IWB_ALLOW_TIME_GAPS=1 to train on it anyway."
+            )
     
     def normalize(self, sample):
         # sample: (n, channel, latitude, longitude)
@@ -59,8 +86,13 @@ class IndiaDataset(Dataset):
         for i in ids:
             frame_data = []
             with h5py.File(self.h5_files[i], "r") as f:
-                for var in self.variables:
-                    frame_data.append(f[var][()])
+                if self.sidecar_path:
+                    with h5py.File(os.path.join(self.sidecar_path, os.path.basename(self.h5_files[i])), "r") as g:
+                        for var in self.variables:
+                            frame_data.append((g if var in g else f)[var][()])
+                else:
+                    for var in self.variables:
+                        frame_data.append(f[var][()])
             all_frames.append(np.stack(frame_data, axis=0))
         all_frames = torch.from_numpy(np.stack(all_frames, axis=0))
         return self.normalize(all_frames) if transform else all_frames

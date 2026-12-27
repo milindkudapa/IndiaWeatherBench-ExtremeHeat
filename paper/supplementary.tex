@@ -1,0 +1,380 @@
+\documentclass[11pt]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage{graphicx}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage[margin=1in]{geometry}
+\usepackage{longtable}
+\usepackage{float}
+
+\title{\textbf{Supplementary Materials}\\
+\Large Enhancing Regional Weather Forecasting over India through\\
+Land-Surface Data Integration}
+
+\author{Milind Kudapa}
+
+\date{December 2025}
+
+\begin{document}
+
+\maketitle
+
+\section{Dataset Details}
+
+\subsection{Complete Variable List}
+
+\begin{longtable}{@{}llll@{}}
+\caption{Complete list of variables in the enhanced dataset} \\
+\toprule
+\textbf{Variable} & \textbf{Description} & \textbf{Units} & \textbf{Source} \\
+\midrule
+\endfirsthead
+\multicolumn{4}{c}{\tablename\ \thetable{} -- continued} \\
+\toprule
+\textbf{Variable} & \textbf{Description} & \textbf{Units} & \textbf{Source} \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+
+\multicolumn{4}{@{}l}{\textit{Surface Variables (IMDAA)}} \\
+TMP & 2-meter Temperature & K & IMDAA \\
+UGRD & 10-meter U-component Wind & m/s & IMDAA \\
+VGRD & 10-meter V-component Wind & m/s & IMDAA \\
+PRMSL & Mean Sea Level Pressure & Pa & IMDAA \\
+APCP & Accumulated Precipitation & mm & IMDAA \\
+TCDCRO & Total Cloud Cover & \% & IMDAA \\
+\midrule
+\multicolumn{4}{@{}l}{\textit{Pressure Level Variables (IMDAA) - 7 levels each}} \\
+HGT & Geopotential Height & m & IMDAA \\
+TMP\_prl & Temperature & K & IMDAA \\
+UGRD\_prl & U-component Wind & m/s & IMDAA \\
+VGRD\_prl & V-component Wind & m/s & IMDAA \\
+RH & Relative Humidity & \% & IMDAA \\
+\midrule
+\multicolumn{4}{@{}l}{\textit{Pressure Levels: 925, 850, 700, 600, 500, 250, 50 hPa}} \\
+\midrule
+\multicolumn{4}{@{}l}{\textit{Static Variables}} \\
+MTERH & Model Terrain Height & m & IMDAA \\
+LAND & Land Cover Fraction & 0--1 & IMDAA \\
+\midrule
+\multicolumn{4}{@{}l}{\textit{ERA5-Land Variables}} \\
+swvl1 & Soil Water Volume Layer 1 (0--7 cm) & m$^3$/m$^3$ & ERA5-Land \\
+swvl2 & Soil Water Volume Layer 2 (7--28 cm) & m$^3$/m$^3$ & ERA5-Land \\
+slhf & Surface Latent Heat Flux & W/m$^2$ & ERA5-Land \\
+sshf & Surface Sensible Heat Flux & W/m$^2$ & ERA5-Land \\
+lai\_hv & Leaf Area Index - High Vegetation & m$^2$/m$^2$ & ERA5-Land \\
+lai\_lv & Leaf Area Index - Low Vegetation & m$^2$/m$^2$ & ERA5-Land \\
+
+\end{longtable}
+
+\subsection{Spatial Domain}
+
+\begin{itemize}
+    \item \textbf{Latitude Range}: 6.0°N to 36.72°N
+    \item \textbf{Longitude Range}: 66.6°E to 97.25°E
+    \item \textbf{Grid Size}: 256 $\times$ 256 pixels
+    \item \textbf{Effective Resolution}: $\sim$0.12° ($\sim$13 km)
+\end{itemize}
+
+\subsection{Temporal Coverage}
+
+\begin{table}[H]
+\centering
+\caption{Data split statistics}
+\begin{tabular}{@{}llrr@{}}
+\toprule
+Split & Period & Samples & Percentage \\
+\midrule
+Training & 2000--2017 & 20,031 & 87.3\% \\
+Validation & 2018 & 1,460 & 6.4\% \\
+Test & 2019 & 1,460 & 6.4\% \\
+\midrule
+\textbf{Total} & 2000--2019 & \textbf{22,951} & 100\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Model Architecture Details}
+
+\subsection{UNet Configuration}
+
+\begin{table}[H]
+\centering
+\caption{UNet architecture specifications}
+\begin{tabular}{@{}ll@{}}
+\toprule
+Parameter & Value \\
+\midrule
+Input Channels & 2 $\times$ $C$ (baseline: 78, enhanced: 90) \\
+Output Channels & $C$ (baseline: 39, enhanced: 45) \\
+Hidden Channels & 64 \\
+Channel Multipliers & [1, 2, 4] \\
+Encoder Levels & 3 \\
+Blocks per Level & 2 \\
+Activation & GELU \\
+Normalization & Group Norm (8 groups) \\
+Skip Connections & Yes (concatenation) \\
+Attention & None (mid\_attn=False) \\
+\midrule
+Total Parameters & 36.1M \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Boundary Forcing Configuration}
+
+\begin{itemize}
+    \item \textbf{Boundary Width}: 10 pixels
+    \item \textbf{Interior Domain}: 236 $\times$ 236 pixels
+    \item \textbf{Strategy}: Ground truth replacement at boundaries during autoregressive prediction
+\end{itemize}
+
+\section{Training Details}
+
+\subsection{Optimization}
+
+\begin{table}[H]
+\centering
+\caption{Training hyperparameters}
+\begin{tabular}{@{}ll@{}}
+\toprule
+Hyperparameter & Value \\
+\midrule
+Optimizer & AdamW \\
+Learning Rate & $2 \times 10^{-4}$ \\
+$\beta_1$ & 0.9 \\
+$\beta_2$ & 0.95 \\
+Weight Decay & $10^{-5}$ \\
+Warmup Epochs & 10 \\
+Total Epochs & 100 \\
+Warmup Start LR & $10^{-8}$ \\
+Minimum LR & $10^{-8}$ \\
+Scheduler & Cosine Annealing \\
+\midrule
+Batch Size & 4 (2 per GPU) \\
+GPUs & 2 $\times$ A100 \\
+Strategy & DDP \\
+Precision & bf16-mixed \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Loss Function}
+
+The latitude-weighted mean squared error is used:
+\begin{equation}
+    \mathcal{L} = \frac{1}{NHW} \sum_{n,h,w} w(h) \cdot (\hat{y}_{n,h,w} - y_{n,h,w})^2
+\end{equation}
+where $w(h) = \cos(\text{lat}(h))$ accounts for the spherical geometry.
+
+\section{Extended Results}
+
+\subsection{Validation RMSE by Variable}
+
+\begin{table}[H]
+\centering
+\caption{Detailed 6-hour forecast RMSE for key variables}
+\begin{tabular}{@{}lll@{}}
+\toprule
+Variable & Description & RMSE \\
+\midrule
+TMP & 2m Temperature & 1.440 K \\
+UGRD & 10m U-Wind & 0.904 m/s \\
+VGRD & 10m V-Wind & 0.868 m/s \\
+PRMSL & Mean Sea Level Pressure & 71.60 Pa \\
+HGT500 & 500 hPa Geopotential Height & 4.340 m \\
+TMP\_prl850 & 850 hPa Temperature & 0.676 K \\
+TMP\_prl500 & 500 hPa Temperature & 0.534 K \\
+UGRD\_prl850 & 850 hPa U-Wind & 1.110 m/s \\
+UGRD\_prl500 & 500 hPa U-Wind & 1.450 m/s \\
+VGRD\_prl850 & 850 hPa V-Wind & 1.060 m/s \\
+VGRD\_prl500 & 500 hPa V-Wind & 1.400 m/s \\
+RH850 & 850 hPa Relative Humidity & 6.680 \% \\
+RH700 & 700 hPa Relative Humidity & 7.100 \% \\
+RH500 & 500 hPa Relative Humidity & 7.010 \% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Regional Performance Analysis}
+
+\begin{table}[H]
+\centering
+\caption{Regional temperature RMSE comparison}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Region & Latitude & Baseline & ERA5-Land & Improvement \\
+\midrule
+North (Himalayas) & $>$30°N & 13.31 & 12.91 & +3.0\% \\
+Northeast & $>$25°N, $>$80°E & 11.56 & 10.88 & +5.9\% \\
+Central (Plains) & 20--30°N & 15.80 & 14.71 & +6.9\% \\
+South (Coast) & $<$20°N & 11.14 & 9.34 & +16.2\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Seasonal Analysis}
+
+\begin{table}[H]
+\centering
+\caption{Mean temperature statistics by season (2010 sample)}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Season & Month & Mean (°C) & Std (°C) & Max (°C) \\
+\midrule
+Winter & January & 16.6 & 15.3 & 34.7 \\
+Pre-monsoon & April & 18.0 & 15.3 & 30.8 \\
+Monsoon & August & 22.2 & 9.0 & 31.9 \\
+Post-monsoon & October & 18.2 & 13.6 & 30.9 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Ablation Study Details}
+
+\subsection{Complete Ablation Results}
+
+\begin{table}[H]
+\centering
+\caption{Impact of removing individual ERA5-Land variables}
+\begin{tabular}{@{}llcc@{}}
+\toprule
+Variable & Description & $\Delta$RMSE (K) & Rank \\
+\midrule
+sshf & Sensible Heat Flux & 9.464 & 1 \\
+swvl2 & Deep Soil Moisture & 4.107 & 2 \\
+slhf & Latent Heat Flux & 2.694 & 3 \\
+lai\_hv & LAI High Vegetation & 1.814 & 4 \\
+lai\_lv & LAI Low Vegetation & 1.556 & 5 \\
+swvl1 & Surface Soil Moisture & 1.447 & 6 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Interpretation}
+
+The ablation study reveals:
+\begin{enumerate}
+    \item \textbf{Heat Fluxes Dominate}: sshf and slhf together contribute $>$60\% of the total importance, indicating the model heavily relies on surface energy budget information.
+    
+    \item \textbf{Deep Soil Moisture Important}: swvl2 (7--28 cm depth) is more important than surface soil moisture (swvl1), suggesting the model captures slower timescale moisture dynamics.
+    
+    \item \textbf{Vegetation Effects}: LAI contributes to predictions, likely through modulation of evapotranspiration and albedo.
+\end{enumerate}
+
+\section{Causal Pathway Analysis}
+
+\subsection{Correlation Matrix}
+
+Key correlations between inputs and outputs:
+
+\begin{table}[H]
+\centering
+\caption{Spatial-mean correlations between surface inputs and predictions}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Input & TMP & HGT500 & RH850 & PRMSL \\
+\midrule
+swvl1 & -0.14 & 0.08 & 0.21 & -0.05 \\
+swvl2 & -0.11 & 0.06 & 0.18 & -0.03 \\
+slhf & +0.03 & -0.02 & -0.15 & +0.01 \\
+sshf & -0.08 & +0.04 & -0.12 & +0.02 \\
+lai\_hv & -0.26 & -0.05 & +0.18 & -0.08 \\
+lai\_lv & -0.19 & -0.03 & +0.14 & -0.06 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Hypothesized Causal Pathways}
+
+\begin{enumerate}
+    \item \textbf{Soil Moisture $\rightarrow$ Temperature}
+    \begin{itemize}
+        \item Correlation: $r = -0.14$
+        \item Mechanism: Higher soil moisture $\rightarrow$ increased evaporation $\rightarrow$ latent heat cooling
+        \item Physical basis: Well-established in land-atmosphere coupling literature
+    \end{itemize}
+    
+    \item \textbf{LAI $\rightarrow$ Temperature}
+    \begin{itemize}
+        \item Correlation: $r = -0.26$
+        \item Mechanism: Higher vegetation density $\rightarrow$ increased transpiration + shading $\rightarrow$ surface cooling
+        \item Physical basis: Urban heat island contrast demonstrates vegetation cooling effect
+    \end{itemize}
+    
+    \item \textbf{Z500 $\leftrightarrow$ Temperature}
+    \begin{itemize}
+        \item Correlation: $r = +0.68$
+        \item Mechanism: High Z500 $\rightarrow$ anticyclonic circulation $\rightarrow$ subsidence warming
+        \item Physical basis: Dominant synoptic control on regional temperature
+    \end{itemize}
+\end{enumerate}
+
+\section{Heat Wave Event Details}
+
+\subsection{May 2019 Heat Wave Characteristics}
+
+\begin{itemize}
+    \item \textbf{Period}: May 25 -- June 1, 2019 (8 days)
+    \item \textbf{Peak Temperature}: 48.4°C (May 29, 2019, 02:00 UTC)
+    \item \textbf{Mean Temperature}: 24.6°C (domain average)
+    \item \textbf{Extreme Heat Area}: 7.6\% of domain $>$40°C
+    \item \textbf{Affected Region}: Northern and Central India
+\end{itemize}
+
+\subsection{Model Performance During Heat Wave}
+
+\begin{table}[H]
+\centering
+\caption{Peak heat wave prediction statistics}
+\begin{tabular}{@{}lcc@{}}
+\toprule
+Metric & Baseline & ERA5-Land \\
+\midrule
+RMSE (°C) & 14.24 & 27.34 \\
+MAE (°C) & 12.82 & 21.61 \\
+Bias (°C) & -8.15 & -20.17 \\
+Pixels Improved & -- & 27.3\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Note}: The baseline model outperforms the ERA5-Land model during this extreme event, suggesting additional training or architectural modifications may be needed for extreme event prediction.
+
+\section{Computational Resources}
+
+\begin{itemize}
+    \item \textbf{Hardware}: 2 $\times$ NVIDIA A100 GPUs (40 GB each)
+    \item \textbf{Training Time}: $\sim$12--24 hours per model
+    \item \textbf{Memory Usage}: $\sim$32 GB per GPU
+    \item \textbf{Framework}: PyTorch 2.0+, PyTorch Lightning
+\end{itemize}
+
+\section{Figure Descriptions}
+
+The following figures are included in the accompanying figures directory:
+
+\begin{enumerate}
+    \item \texttt{01\_static\_fields.png}: Terrain height and land cover fraction maps
+    \item \texttt{02\_imdaa\_atmospheric.png}: Sample atmospheric variables (temperature, pressure, winds)
+    \item \texttt{03\_era5land\_variables.png}: ERA5-Land variable visualization (soil moisture, heat fluxes, LAI)
+    \item \texttt{04\_temporal\_distribution.png}: Temporal distribution of samples by year and month
+    \item \texttt{05\_seasonal\_patterns.png}: Seasonal variation in key variables
+    \item \texttt{model\_rmse\_by\_leadtime.png}: RMSE degradation with forecast lead time
+    \item \texttt{01\_temperature\_comparison.png}: Ground truth vs model predictions
+    \item \texttt{02\_variable\_comparison\_bar.png}: Multi-variable RMSE comparison
+    \item \texttt{03\_spatial\_improvement.png}: Spatial map of ERA5-Land improvement
+    \item \texttt{01\_ablation\_study.png}: Feature importance from ablation analysis
+    \item \texttt{02\_correlation\_matrix.png}: Input-output correlation heatmap
+    \item \texttt{03\_variable\_interactions.png}: Scatter plots of key relationships
+    \item \texttt{01\_heatwave\_characterization.png}: Heat wave temporal evolution
+    \item \texttt{02\_peak\_heatwave\_model\_comparison.png}: Model comparison during heat wave
+    \item \texttt{03\_extreme\_heat\_detection.png}: Extreme temperature detection performance
+\end{enumerate}
+
+\end{document}
+

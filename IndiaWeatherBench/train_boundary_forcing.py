@@ -4,13 +4,17 @@ from lightning.pytorch.callbacks import ModelCheckpoint
 from lightning.pytorch.loggers.wandb import WandbLogger
 from india_benchmark.datasets.datamodule import IndiaDataModule
 from india_benchmark.models.boundary_forcing_module import BoundaryForcingModule
+from india_benchmark.models.boundary_forcing_crps_module import BoundaryForcingCRPSModule
+
+# IWB_MODULE=crps selects the CRPS-trained ensemble module (same config layout, extra model.* args).
+MODULE_CLASS = BoundaryForcingCRPSModule if os.environ.get('IWB_MODULE', '') == 'crps' else BoundaryForcingModule
 from india_benchmark.utils.logging_utils import extract_latest_run_id
 
 
 def main():
     # Initialize Lightning with the model and data modules, and instruct it to parse the config yml
     cli = LightningCLI(
-        model_class=BoundaryForcingModule,
+        model_class=MODULE_CLASS,
         datamodule_class=IndiaDataModule,
         seed_everything_default=42,
         save_config_callback=SaveConfigCallback,
@@ -21,10 +25,12 @@ def main():
     os.makedirs(cli.trainer.default_root_dir, exist_ok=True)
 
     # Get logger name - handle both old and new versions of wandb logger
-    if hasattr(cli.trainer.logger, 'name'):
-        logger_name = cli.trainer.logger.name
-    elif hasattr(cli.trainer.logger, '_name') and isinstance(cli.trainer.logger._name, str):
+    # NOTE: WandbLogger.name returns the *project*, not the run name; use _name (run name) first,
+    # otherwise every run in a project shares one checkpoint dir and resumes from the wrong last.ckpt.
+    if hasattr(cli.trainer.logger, '_name') and isinstance(cli.trainer.logger._name, str):
         logger_name = cli.trainer.logger._name
+    elif hasattr(cli.trainer.logger, 'name') and isinstance(cli.trainer.logger.name, str):
+        logger_name = cli.trainer.logger.name
     elif hasattr(cli.trainer.logger, '_wandb_init') and 'name' in cli.trainer.logger._wandb_init:
         logger_name = cli.trainer.logger._wandb_init['name']
     else:

@@ -29,6 +29,7 @@ class IndiaDataModule(LightningDataModule):
         num_workers=0,
         pin_memory=False,
         return_filename=False,
+        sidecar_root: Optional[str] = None,
     ):
         super().__init__()
 
@@ -52,6 +53,12 @@ class IndiaDataModule(LightningDataModule):
             diff_std_dict = norm_params["diff_std"]
             self.lat = torch.tensor(norm_params["lat"])
             self.lon = torch.tensor(norm_params["lon"])
+        if self.hparams.sidecar_root:
+            # companion variables (ERA5-Land sidecar tree) bring their own normalisation statistics
+            with open(os.path.join(self.hparams.sidecar_root, "norm_params.json"), "r") as f:
+                side = json.load(f)
+            for key, d in (("mean", mean_dict), ("std", std_dict), ("diff_mean", diff_mean_dict), ("diff_std", diff_std_dict)):
+                d.update(side[key])
         
         means, stds = [], []
         diff_means, diff_stds = [], []
@@ -97,6 +104,7 @@ class IndiaDataModule(LightningDataModule):
     def setup(self, stage: Optional[str] = None):
         # load datasets only if they're not loaded already
         if not self.data_train and not self.data_val and not self.data_test:
+            sidecar = lambda split: os.path.join(self.hparams.sidecar_root, split) if self.hparams.sidecar_root else None
             norm_params = {
                 "mean": self.transform_mean,
                 "std": self.transform_std,
@@ -113,6 +121,7 @@ class IndiaDataModule(LightningDataModule):
                 n_output_steps=self.hparams.n_output_steps,
                 predict_diff=self.hparams.predict_diff,
                 return_filename=self.hparams.return_filename,
+                sidecar_path=sidecar("train"),
             )
             
             self.data_val = IndiaDataset(
@@ -125,6 +134,7 @@ class IndiaDataModule(LightningDataModule):
                 n_output_steps=self.hparams.n_test_outoput_steps,
                 predict_diff=False,
                 return_filename=self.hparams.return_filename,
+                sidecar_path=sidecar("val"),
             )
 
             self.data_test = IndiaDataset(
@@ -137,6 +147,7 @@ class IndiaDataModule(LightningDataModule):
                 n_output_steps=self.hparams.n_test_outoput_steps,
                 predict_diff=False,
                 return_filename=self.hparams.return_filename,
+                sidecar_path=sidecar("test"),
             )
 
     def train_dataloader(self):

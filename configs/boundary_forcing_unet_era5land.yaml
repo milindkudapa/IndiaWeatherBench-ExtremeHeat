@@ -97,7 +97,8 @@ model:
 
 # ---------------------------- DATA -------------------------------------------
 data:
-  root_dir: /burg-archive/home/mck2199/ML-Project/data/indibench_h5
+  root_dir: /burg-archive/home/mck2199/ML-Project/data/indibench_h5_full
+  sidecar_root: /burg/glab/users/mck2199/IndiaWeatherBench/indibench_h5_full_land   # ERA5-Land fields + their norm stats (replication/scripts/build_land_sidecar.py)
   variables: [
     # Original IMDAA atmospheric variables (37 variables)
     TMP,
@@ -152,7 +153,7 @@ data:
   n_input_steps: 2
   n_output_steps: 1
   n_test_outoput_steps: 12
-  batch_size: 2
+  batch_size: 16
   num_workers: 4
   pin_memory: False
 

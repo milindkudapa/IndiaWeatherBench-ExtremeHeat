@@ -93,7 +93,7 @@ model:
 
 # ---------------------------- DATA -------------------------------------------
 data:
-  root_dir: /burg-archive/home/mck2199/ML-Project/data/indibench_h5
+  root_dir: /burg-archive/home/mck2199/ML-Project/data/indibench_h5_full
   variables: [
     TMP,
     UGRD,

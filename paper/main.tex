@@ -1,0 +1,456 @@
+\documentclass[10pt]{article}
+
+% Packages
+\usepackage{graphicx}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage[margin=1in]{geometry}
+\usepackage{booktabs}
+
+% Title
+\title{Enhancing Regional Weather Forecasting over India through\\ Land-Surface Data Integration: A UNet Approach with ERA5-Land}
+
+\author{
+    Milind Kudapa\\
+    mck2199@columbia.edu\\
+    Department of Earth and Environmental Engineering\\
+    Columbia University, New York, NY
+}
+
+\date{December 2025}
+
+\begin{document}
+
+\maketitle
+
+% Abstract
+\begin{abstract}
+Regional weather forecasting is critical for disaster preparedness, agriculture, and resource management, particularly in climate-sensitive regions like the Indian subcontinent. While global machine learning weather models have shown remarkable progress, regional forecasting at high resolution remains challenging. In this work, we investigate whether integrating land-surface variables from ERA5-Land—including soil moisture, heat fluxes, and vegetation indices—can enhance temperature predictions from a UNet-based regional forecasting model trained on the IndiaWeatherBench dataset. We train and compare two models: a baseline using 39 IMDAA atmospheric variables and an enhanced model with 45 variables incorporating ERA5-Land surface data. Through comprehensive evaluation including ablation studies and causal inference analysis, we demonstrate that surface variables, particularly sensible heat flux and deep soil moisture, contribute measurably to temperature predictions, achieving 3.9\% RMSE improvement and benefiting 70.3\% of spatial locations. Our causal analysis reveals interpretable physical pathways linking surface conditions to atmospheric predictions, validating the integration approach. This work contributes to the growing literature on data-driven regional weather forecasting and provides insights into the value of land-atmosphere coupling for ML-based prediction systems.
+\end{abstract}
+
+\section{Introduction}
+\label{sec:intro}
+
+Weather forecasting has undergone a paradigm shift with the advent of machine learning (ML) approaches. Recent models such as GraphCast \cite{lam2023graphcast}, Pangu-Weather \cite{bi2023pangu}, and FourCastNet \cite{pathak2022fourcastnet} have demonstrated skill comparable to or exceeding traditional numerical weather prediction (NWP) systems at global scales. However, regional forecasting—particularly for complex terrain and monsoon-dominated regions—presents unique challenges that global models may not adequately address.
+
+The Indian subcontinent represents a particularly challenging domain for weather prediction due to its complex topography (including the Himalayas), strong monsoon circulation, and significant land-atmosphere interactions. The recently released IndiaWeatherBench \cite{indiaweatherbench2024} provides a comprehensive benchmark for evaluating ML models in this region, built upon the high-resolution Indian Monsoon Data Assimilation and Analysis (IMDAA) reanalysis dataset.
+
+A key hypothesis in regional forecasting is that land-surface variables—soil moisture, vegetation state, and surface energy fluxes—may significantly influence near-surface atmospheric predictions. These variables modulate the surface energy budget through evapotranspiration and sensible heat flux, affecting boundary layer dynamics and temperature evolution. Despite their physical importance, the quantitative value of these variables for ML-based forecasting remains underexplored.
+
+In this work, we address this gap by:
+\begin{enumerate}
+    \item Training a UNet-based boundary forcing model on IndiaWeatherBench with both baseline (atmospheric only) and enhanced (atmospheric + land-surface) configurations
+    \item Conducting systematic evaluation across multiple forecast lead times, seasons, and extreme events (heat waves)
+    \item Performing causal inference analysis including ablation studies and correlation analysis to quantify the contribution of individual surface variables
+    \item Providing physical interpretation of the learned relationships between surface conditions and atmospheric predictions
+\end{enumerate}
+
+\section{Related Work}
+\label{sec:related}
+
+\subsection{Data-Driven Weather Forecasting}
+The application of deep learning to weather forecasting has accelerated rapidly since the introduction of WeatherBench \cite{rasp2020weatherbench}. Transformer-based architectures \cite{bi2023pangu} and graph neural networks \cite{lam2023graphcast} have achieved state-of-the-art performance at global scales. However, regional models operating at higher resolution ($<$25 km) remain less developed, partly due to data availability and the increased complexity of regional dynamics.
+
+\subsection{Land-Atmosphere Coupling}
+The importance of land-surface processes for weather prediction is well-established in NWP literature \cite{seneviratne2010investigating}. Soil moisture initialization significantly impacts forecast skill, particularly for temperature and precipitation \cite{koster2004regions}. ML models have the potential to learn these relationships directly from data, but explicit evaluation of land-surface variable contributions remains limited.
+
+\subsection{Regional Forecasting Benchmarks}
+IndiaWeatherBench \cite{indiaweatherbench2024} provides a standardized benchmark for regional forecasting over India. The benchmark includes baseline implementations of UNet, Stormer, and GraphCast architectures with boundary forcing strategies to handle the limited domain problem.
+
+\section{Data}
+\label{sec:data}
+
+\subsection{IMDAA Reanalysis}
+The primary dataset is derived from the Indian Monsoon Data Assimilation and Analysis (IMDAA) reanalysis produced by NCMRWF, UK Met Office, and IMD under the National Monsoon Mission. Key specifications include:
+
+\begin{itemize}
+    \item \textbf{Temporal coverage}: 2000--2019 (20 years)
+    \item \textbf{Temporal resolution}: 6-hourly (00, 06, 12, 18 UTC)
+    \item \textbf{Spatial domain}: 6°N--36.72°N, 66.6°E--97.25°E
+    \item \textbf{Spatial resolution}: $256 \times 256$ grid ($\sim$12 km)
+    \item \textbf{Variables}: 39 channels (Table \ref{tab:variables})
+\end{itemize}
+
+The data is split chronologically: 2000--2017 for training (20,031 samples), 2018 for validation (1,460 samples), and 2019 for testing (1,460 samples).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.85\columnwidth]{figures/01_data_exploration/01_static_fields.png}
+\caption{Static fields defining the spatial domain. Left: Terrain height showing the Himalayas in the north (reaching 5800m) and the Western Ghats along the west coast. Right: Land cover fraction distinguishing land (55.2\%) from ocean regions. These fields are included as static inputs to provide topographic context.}
+\label{fig:static_fields}
+\end{figure}
+
+\subsection{ERA5-Land Integration}
+We augment the IMDAA dataset with six land-surface variables from ERA5-Land reanalysis \cite{munoz2021era5land}:
+
+\begin{itemize}
+    \item \textbf{swvl1, swvl2}: Volumetric soil water (layers 1 and 2, 0--7 cm and 7--28 cm depth, m$^3$/m$^3$)
+    \item \textbf{slhf}: Surface latent heat flux (W/m$^2$)
+    \item \textbf{sshf}: Surface sensible heat flux (W/m$^2$)
+    \item \textbf{lai\_hv, lai\_lv}: Leaf area index for high and low vegetation (m$^2$/m$^2$)
+\end{itemize}
+
+ERA5-Land data was downloaded via the Copernicus Climate Data Store API, regridded to match the IMDAA spatial grid, and temporally aligned with the 6-hourly IMDAA timesteps.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.9\columnwidth]{figures/01_data_exploration/03_era5land_variables.png}
+\caption{ERA5-Land surface variables integrated into the model. Top row: Soil moisture in two layers showing vertical moisture profile and their difference. Bottom row: Surface heat fluxes (latent and sensible) and total leaf area index from high and low vegetation. These variables provide critical land-surface context for atmospheric predictions.}
+\label{fig:era5land_vars}
+\end{figure}
+
+\begin{table}[t]
+\centering
+\caption{Summary of input variables}
+\label{tab:variables}
+\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+Category & Variables & Count \\
+\midrule
+Surface (IMDAA) & TMP, UGRD, VGRD, PRMSL & 4 \\
+Pressure levels & HGT, TMP, U, V, RH @ 7 levels & 35 \\
+\midrule
+\textit{Baseline total} & & \textit{39} \\
+\midrule
+ERA5-Land & swvl1, swvl2, slhf, sshf, lai\_hv, lai\_lv & 6 \\
+\midrule
+\textit{Enhanced total} & & \textit{45} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Methodology}
+\label{sec:method}
+
+\subsection{Model Architecture}
+
+We employ a UNet architecture \cite{ronneberger2015unet} adapted for weather forecasting. The UNet consists of an encoder-decoder structure with skip connections, well-suited for image-to-image prediction tasks. Key specifications:
+
+\begin{itemize}
+    \item \textbf{Input}: 2 timesteps $\times$ $C$ variables $\times$ 256 $\times$ 256 spatial grid
+    \item \textbf{Output}: 1 timestep $\times$ $C$ variables $\times$ 256 $\times$ 256
+    \item \textbf{Hidden channels}: 64
+    \item \textbf{Channel multipliers}: [1, 2, 4] (3 resolution levels)
+    \item \textbf{Blocks per level}: 2
+    \item \textbf{Parameters}: 36.1M
+\end{itemize}
+
+where $C=39$ for the baseline model and $C=45$ for the ERA5-Land enhanced model.
+
+\subsection{Boundary Forcing}
+
+For regional models, handling boundary conditions is critical since the domain is embedded within a larger atmosphere. We employ the boundary forcing strategy from IndiaWeatherBench: during autoregressive prediction, a 10-pixel border is replaced with ground truth values, while the interior (236 $\times$ 236) is predicted by the model. This allows realistic boundary condition evolution without requiring a global model.
+
+Formally, given initial states $\mathbf{X}_{t-1}, \mathbf{X}_t$ and boundary conditions $\mathbf{B}_{t+1}$:
+\begin{equation}
+    \hat{\mathbf{X}}_{t+1} = \mathcal{M}_\text{interior} \odot f_\theta(\mathbf{X}_{t-1}, \mathbf{X}_t) + \mathcal{M}_\text{boundary} \odot \mathbf{B}_{t+1}
+\end{equation}
+where $\mathcal{M}$ denotes the interior/boundary mask and $f_\theta$ is the neural network.
+
+\subsection{Training Configuration}
+
+\begin{itemize}
+    \item \textbf{Loss function}: Latitude-weighted MSE
+    \item \textbf{Optimizer}: AdamW ($\beta_1=0.9$, $\beta_2=0.95$, weight decay $10^{-5}$)
+    \item \textbf{Learning rate}: $2 \times 10^{-4}$ with linear warmup (10 epochs) and cosine annealing
+    \item \textbf{Batch size}: 4 (distributed across 2 GPUs)
+    \item \textbf{Precision}: bf16-mixed
+    \item \textbf{Epochs}: 100
+\end{itemize}
+
+Training was performed on NVIDIA A100 GPUs using PyTorch Lightning with Distributed Data Parallel (DDP) strategy.
+
+\section{Experiments and Results}
+\label{sec:results}
+
+\subsection{Training Dynamics}
+
+Both models were trained for 100 epochs using the same optimization configuration. Figure \ref{fig:training_loss} shows the training and validation loss curves for both models.
+
+The baseline UNet (trained on 39 IMDAA atmospheric variables) demonstrates stable convergence, with training loss decreasing smoothly from initial values to approximately 0.006 by epoch 100. The validation loss stabilizes around 0.65, indicating effective generalization without severe overfitting.
+
+The ERA5-Land integrated UNet (trained on 45 variables including 6 surface variables) shows similar convergence behavior. The additional input channels from ERA5-Land do not destabilize training, and the model achieves comparable final training loss values. The validation weighted MSE curves for both models show that the ERA5-Land model maintains stable learning despite the increased input dimensionality.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.48\columnwidth]{figures/training/unet_training_loss.png}
+\includegraphics[width=0.48\columnwidth]{figures/training/modified_unet_training_loss.png}
+\caption{Training loss curves for baseline UNet (left) and ERA5-Land integrated UNet (right). Both models show stable convergence over 100 epochs, with training weighted MSE decreasing smoothly. The ERA5-Land model handles the additional 6 input channels without training instability.}
+\label{fig:training_loss}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.48\columnwidth]{figures/training/unet_validation_mse.png}
+\includegraphics[width=0.48\columnwidth]{figures/training/modified_unet_validation_loss.png}
+\caption{Validation weighted MSE curves for baseline UNet (left) and ERA5-Land integrated UNet (right). Both models achieve similar validation performance, with the ERA5-Land model showing slightly different convergence dynamics due to the additional surface variable inputs. The validation loss stabilizes after approximately 50 epochs for both models.}
+\label{fig:val_loss}
+\end{figure}
+
+\subsection{Baseline Model Performance}
+
+The baseline UNet model achieves competitive performance on the IndiaWeatherBench test set (Table \ref{tab:baseline_results}). Performance degrades with increasing lead time, as expected for autoregressive forecasting.
+
+\begin{table}[t]
+\centering
+\caption{Baseline UNet RMSE by lead time}
+\label{tab:baseline_results}
+\small
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+Variable & 6h & 12h & 24h & 48h & 72h \\
+\midrule
+TMP (K) & 1.44 & 1.87 & 2.42 & 3.29 & 3.66 \\
+UGRD (m/s) & 0.90 & 1.11 & 1.38 & 1.70 & 1.91 \\
+VGRD (m/s) & 0.87 & 1.05 & 1.28 & 1.56 & 1.78 \\
+PRMSL (Pa) & 71.6 & 93.3 & 134 & 183 & 216 \\
+Z500 (m) & 4.34 & 6.06 & 9.53 & 15.3 & 19.1 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.9\columnwidth]{figures/02_model_eval/model_rmse_by_leadtime.png}
+\caption{RMSE degradation with forecast lead time for key variables. The baseline UNet shows consistent error growth across all variables, with temperature RMSE increasing from 1.44K at 6h to 3.66K at 72h. Normalized growth rates (bottom right) show similar degradation patterns across variables.}
+\label{fig:rmse_leadtime}
+\end{figure}
+
+\subsection{ERA5-Land Integration Results}
+
+Comparing the baseline and ERA5-Land enhanced models reveals variable-specific improvements (Table \ref{tab:comparison}). The most significant finding is the improvement in 2-meter temperature prediction:
+
+\begin{itemize}
+    \item \textbf{Temperature RMSE improvement}: 3.9\% (13.26°C $\rightarrow$ 12.75°C)
+    \item \textbf{Temperature MAE improvement}: 5.8\%
+    \item \textbf{Spatial coverage}: 70.3\% of pixels show reduced error
+\end{itemize}
+
+Regional analysis reveals that improvement is most pronounced in the Central (+6.5\%) and South (+6.1\%) regions, with the Northeast also showing gains (+6.4\%), while the Northwest region shows degraded performance (-7.7\%).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.95\columnwidth]{figures/04_model_comparison/01_temperature_comparison.png}
+\caption{Temperature prediction comparison (May 16, 2019). Top row: ground truth (left), baseline model (center), ERA5-Land model (right). Bottom row: prediction errors for both models and error difference map. Green regions in the difference map indicate where ERA5-Land reduces error. The ERA5-Land model achieves 3.9\% RMSE improvement and benefits 70.3\% of spatial locations.}
+\label{fig:temp_comparison}
+\end{figure}
+
+\begin{table}[t]
+\centering
+\caption{Model comparison: Baseline vs ERA5-Land}
+\label{tab:comparison}
+\small
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Variable & Baseline & ERA5-Land & Change \\
+\midrule
+TMP (°C) & 13.26 & 12.75 & \textbf{-3.9\%} \\
+HGT500 (m) & 79.3 & 74.9 & \textbf{-5.5\%} \\
+UGRD (m/s) & 3.96 & 3.96 & +0.1\% \\
+PRMSL (hPa) & 4.89 & 6.09 & +24.6\% \\
+VGRD (m/s) & 3.51 & 4.53 & +29.0\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.85\columnwidth]{figures/04_model_comparison/02_variable_comparison_bar.png}
+\caption{Multi-variable RMSE comparison between baseline and ERA5-Land models. Green indicates ERA5-Land improvement, red indicates degradation. Temperature shows the clearest benefit from land-surface data integration, while some upper-air variables show mixed results.}
+\label{fig:var_comparison}
+\end{figure}
+
+\subsection{Heat Wave Case Study}
+
+We evaluated model performance during an extreme heat wave event (May 25 -- June 1, 2019), characterized by:
+\begin{itemize}
+    \item Peak temperature: 48.4°C (May 29, 2019)
+    \item Extreme heat coverage ($>$40°C): 7.6\% of domain
+    \item Duration: 8 days
+\end{itemize}
+
+During this event, both models struggled with extreme temperature prediction, with neither achieving high F1 scores for extreme heat detection ($>$40°C). The baseline model showed lower overall RMSE during this period, suggesting that the ERA5-Land model may require further optimization for extreme event prediction.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.9\columnwidth]{figures/05_heatwave_comparison/01_heatwave_characterization.png}
+\caption{Heat wave event characterization (May 25 -- June 1, 2019). Top left: Temporal evolution showing peak on May 29. Top right: Spatial temperature pattern at peak. Bottom: Extreme heat regions and temperature distribution. The event provides a challenging test case for model evaluation under extreme conditions.}
+\label{fig:heatwave}
+\end{figure}
+
+\section{Causal Inference Analysis}
+\label{sec:causal}
+
+To understand \textit{why} surface variables improve predictions, we conducted systematic causal analysis.
+
+\subsection{Ablation Study}
+
+We measured the impact of removing each surface variable by zeroing it out during inference and computing the resulting RMSE change (Figure \ref{fig:ablation}):
+
+\begin{enumerate}
+    \item \textbf{sshf} (Sensible Heat Flux): $\Delta$RMSE = 7.30 K
+    \item \textbf{swvl2} (Deep Soil Moisture): $\Delta$RMSE = 6.07 K
+    \item \textbf{lai\_hv} (High Vegetation LAI): $\Delta$RMSE = 3.51 K
+    \item \textbf{slhf} (Latent Heat Flux): $\Delta$RMSE = 2.50 K
+    \item \textbf{lai\_lv} (Low Vegetation LAI): $\Delta$RMSE = 2.11 K
+    \item \textbf{swvl1} (Surface Soil Moisture): $\Delta$RMSE = 1.01 K
+\end{enumerate}
+
+The dominance of heat flux variables suggests the model primarily uses surface energy budget information.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.9\columnwidth]{figures/06_causal_inference/01_ablation_study.png}
+\caption{Feature importance via ablation study. Left: Impact of removing each ERA5-Land variable on temperature prediction (higher = more important). Right: Ranked importance showing sensible heat flux (sshf) as the most critical variable, followed by deep soil moisture (swvl2). The ranking reveals that surface energy budget information dominates the model's use of land-surface data.}
+\label{fig:ablation}
+\end{figure}
+
+\subsection{Correlation Analysis}
+
+We computed correlations between surface inputs and predicted atmospheric variables:
+\begin{itemize}
+    \item TMP $\leftrightarrow$ Soil Moisture: $r = -0.16$ (expected: cooling effect)
+    \item TMP $\leftrightarrow$ LAI: $r = -0.24$ (vegetation cooling)
+    \item TMP $\leftrightarrow$ Z500: $r = +0.56$ (synoptic control)
+\end{itemize}
+
+These correlations align with physical expectations: higher soil moisture and vegetation density correspond to cooler temperatures through evapotranspiration, while higher geopotential heights indicate subsidence and warming.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.85\columnwidth]{figures/06_causal_inference/02_correlation_matrix.png}
+\caption{Correlation matrix between ERA5-Land surface inputs and predicted atmospheric variables. The heatmap shows spatial-mean correlations averaged across samples and locations. Weak but consistent correlations suggest subtle but measurable land-atmosphere coupling captured by the model.}
+\label{fig:correlation}
+\end{figure}
+
+\subsection{Physical Interpretation}
+
+Our analysis reveals three primary causal pathways:
+
+\textbf{Pathway 1: Soil Moisture Control}
+\begin{equation}
+    \text{Soil Moisture} \xrightarrow{\text{evaporation}} \text{Latent Heat} \xrightarrow{\text{energy balance}} \text{Temperature}
+\end{equation}
+
+\textbf{Pathway 2: Vegetation Effects}
+\begin{equation}
+    \text{LAI} \xrightarrow{\text{transpiration}} \text{Heat Flux Partitioning} \xrightarrow{} \text{Temperature}
+\end{equation}
+
+\textbf{Pathway 3: Large-scale Forcing}
+\begin{equation}
+    \text{Z500} \xrightarrow{\text{circulation}} \text{Subsidence/Ascent} \xrightarrow{} \text{Temperature}
+\end{equation}
+
+The strong correlation between Z500 and temperature ($r = +0.56$) confirms that synoptic-scale processes dominate temperature evolution, while surface variables provide additional constraint.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.9\columnwidth]{figures/04_model_comparison/03_spatial_improvement.png}
+\caption{Spatial distribution of temperature error improvement. Left: Absolute error from baseline model. Right: Error reduction map (green = ERA5-Land better, red = baseline better). The ERA5-Land model shows widespread improvements across the domain, particularly in southern coastal regions where land-atmosphere coupling is strongest.}
+\label{fig:spatial_improvement}
+\end{figure}
+
+\section{Discussion}
+\label{sec:discussion}
+
+\subsection{Value of Land-Surface Data}
+
+Our results demonstrate that ERA5-Land surface variables provide measurable value for temperature prediction, with improvements concentrated in regions with strong land-atmosphere coupling. The ablation study identifies sensible heat flux and soil moisture as the most important contributors, consistent with physical understanding of surface energy budgets.
+
+\subsection{Limitations}
+
+Several limitations should be noted:
+\begin{enumerate}
+    \item The ERA5-Land model shows degraded performance for some variables (PRMSL, winds), suggesting potential optimization opportunities
+    \item Extreme event prediction remains challenging for both models
+    \item The causal analysis uses correlation-based methods; true causal identification would require controlled experiments
+    \item Training was limited to 100 epochs; longer training may improve ERA5-Land utilization
+\end{enumerate}
+
+\subsection{Future Directions}
+
+Promising extensions include:
+\begin{itemize}
+    \item Attention mechanisms to dynamically weight surface variables
+    \item Multi-task learning with explicit surface flux prediction
+    \item Ensemble approaches combining baseline and enhanced models
+    \item Extension to precipitation forecasting
+\end{itemize}
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+We have presented a systematic investigation of land-surface data integration for regional weather forecasting over India. Our key findings are:
+
+\begin{enumerate}
+    \item ERA5-Land surface variables (soil moisture, heat fluxes, vegetation indices) improve temperature predictions by 3.9\% RMSE over a baseline atmospheric-only model, with 70.3\% of spatial locations showing reduced error
+    \item Causal analysis reveals interpretable physical pathways, with sensible heat flux ($\Delta$RMSE = 7.30 K) and deep soil moisture ($\Delta$RMSE = 6.07 K) contributing most significantly
+    \item Regional analysis shows improvement across most regions: Central (+6.5\%), South (+6.1\%), and Northeast (+6.4\%), consistent with strong land-atmosphere coupling
+    \item The approach provides a framework for evaluating and interpreting land-surface data integration in ML weather models
+\end{enumerate}
+
+This work contributes to the growing understanding of how ML models can leverage land-surface information for improved weather prediction, with implications for operational forecasting in climate-sensitive regions.
+
+% Force all pending figures to appear before references
+\clearpage
+
+\section*{Acknowledgments}
+This work utilized computational resources at Columbia University. The IMDAA dataset was provided by NCMRWF under the National Monsoon Mission. ERA5-Land data was accessed via the Copernicus Climate Data Store.
+
+\section*{Code and Data Availability}
+Code and trained model checkpoints are available at: https://github.com/milindkudapa/IndiaWeatherBench-ExtremeHeat. The IndiaWeatherBench dataset is available at HuggingFace (tungnd/IndiaWeatherBench).
+
+\bibliographystyle{plain}
+\begin{thebibliography}{20}
+
+\bibitem[Bi et al., 2023]{bi2023pangu}
+Bi, K., Xie, L., Zhang, H., Chen, X., Gu, X., and Tian, Q. (2023).
+\newblock Pangu-Weather: A 3D High-Resolution Model for Fast and Accurate Global Weather Forecast.
+\newblock \emph{Nature}, 619:533--538.
+
+\bibitem[Nguyen et al., 2025]{indiaweatherbench2024}
+Nguyen, T., Singh, H., Naharas, N., Bandarkar, L., and Grover, A. (2025).
+\newblock IndiaWeatherBench: A Dataset and Benchmark for Data-Driven Regional Weather Forecasting over India.
+\newblock \emph{arXiv preprint arXiv:2509.00653}.
+
+\bibitem[Koster et al., 2004]{koster2004regions}
+Koster, R. D., et al. (2004).
+\newblock Regions of Strong Coupling Between Soil Moisture and Precipitation.
+\newblock \emph{Science}, 305(5687):1138--1140.
+
+\bibitem[Lam et al., 2023]{lam2023graphcast}
+Lam, R., et al. (2023).
+\newblock GraphCast: Learning skillful medium-range global weather forecasting.
+\newblock \emph{Science}, 382(6677):1416--1421.
+
+\bibitem[Muñoz-Sabater et al., 2021]{munoz2021era5land}
+Muñoz-Sabater, J., et al. (2021).
+\newblock ERA5-Land: A state-of-the-art global reanalysis dataset for land applications.
+\newblock \emph{Earth System Science Data}, 13(9):4349--4383.
+
+\bibitem[Pathak et al., 2022]{pathak2022fourcastnet}
+Pathak, J., et al. (2022).
+\newblock FourCastNet: A Global Data-driven High-resolution Weather Model using Adaptive Fourier Neural Operators.
+\newblock \emph{arXiv preprint arXiv:2202.11214}.
+
+\bibitem[Rasp et al., 2020]{rasp2020weatherbench}
+Rasp, S., Dueben, P. D., Scher, S., Weyn, J. A., Mouatadid, S., and Thuerey, N. (2020).
+\newblock WeatherBench: A Benchmark Data Set for Data-Driven Weather Forecasting.
+\newblock \emph{Journal of Advances in Modeling Earth Systems}, 12(11):e2020MS002203.
+
+\bibitem[Ronneberger et al., 2015]{ronneberger2015unet}
+Ronneberger, O., Fischer, P., and Brox, T. (2015).
+\newblock U-Net: Convolutional Networks for Biomedical Image Segmentation.
+\newblock In \emph{MICCAI}, pages 234--241.
+
+\bibitem[Seneviratne et al., 2010]{seneviratne2010investigating}
+Seneviratne, S. I., et al. (2010).
+\newblock Investigating soil moisture--climate interactions in a changing climate: A review.
+\newblock \emph{Earth-Science Reviews}, 99(3-4):125--161.
+
+\end{thebibliography}
+
+\end{document}
+

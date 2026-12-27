@@ -1,0 +1,165 @@
+\documentclass[10pt]{article}
+\usepackage[margin=0.7in,top=0.55in,bottom=0.6in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage[hidelinks]{hyperref}
+\usepackage{titlesec}
+\usepackage{multicol}
+\usepackage[font=small,skip=3pt]{caption}
+\titlespacing*{\section}{0pt}{6pt}{3pt}
+\setlength{\parskip}{3pt}
+\setlength{\parindent}{0pt}
+\setlength{\textfloatsep}{6pt}\setlength{\intextsep}{6pt}
+\newcommand{\E}{\mathbb{E}}
+\newcommand{\1}{\mathbf{1}}
+
+\title{\vspace{-3em}\Large Forecasting Extreme Heat over India with Graph Transformers\\ and Tail-Weighted Probabilistic Training}
+\author{\normalsize Milind Kudapa, Columbia University \quad December 2026}
+\date{}
+
+\AtBeginDocument{\setlength{\abovedisplayskip}{4pt plus 1pt}\setlength{\belowdisplayskip}{4pt plus 1pt}\setlength{\abovedisplayshortskip}{2pt}\setlength{\belowdisplayshortskip}{4pt}}
+\titleformat*{\section}{\large\bfseries}
+
+\begin{document}
+\maketitle
+\vspace{-3.2em}
+
+\section{Data and setup}
+I work on IndiaWeatherBench \cite{iwb}, which packages the IMDAA reanalysis on a $256\times256$ grid at $0.12^\circ$
+every 6 hours, with 39 variables. The models are regional: at each step they predict the 6\,h change in the state, and
+the true state is written into a 10-pixel frame around the edge of the domain. I train on 2000--2017, validate on 2018
+and test on 2019, rolling each forecast out to 120\,h. My first copy of the data was missing 24\% of the training files,
+which is why my early runs fell short of the paper. All results below use the
+repaired copy. I also use ERA5-Land \cite{era5land}: two soil-moisture layers, latent and sensible heat flux, and two
+leaf-area indices, regridded to the IMDAA grid. The models in Tables 1 and 2 use IMDAA only; Section 4 covers the ERA5-Land runs.
+
+\section{Models}
+\textbf{Starting point.} I first tried the authors' published models, their UNet and GraphCast, and then modified the UNet,
+adding the ERA5-Land fields as extra variables and later turning it into an ensemble. ``UNet, ours'' in Table 1 is their
+unmodified UNet retrained on the repaired data; I only ran their GraphCast on the incomplete data, so it is not listed.
+
+\textbf{Graph transformer.} I kept GraphCast's encoder and decoder between the grid and a mesh \cite{graphcast} and
+replaced its processor with 16 transformer blocks that attend over all 6{,}561 mesh nodes. The model has 59.4M
+parameters, against 25--30M for the paper's models. The first version trained badly. Under bf16 mixed precision the attention logits in blocks 6--8 had grown to $10^6$--$10^7$, and the gradients were
+close to orthogonal to the fp32 ones (cosine 0.20 for a 1-step rollout, $-0.04$ for 4 steps). Normalising queries and
+keys with a layer norm (QK-norm \cite{qknorm}) fixed it: in a check halfway through retraining, the logits stayed below
+50 and the cosine was 0.999. After training on 1-step targets, I fine-tune on 2-step and then 4-step rollouts, summing
+the loss over steps.
+
+\textbf{CRPS ensemble.} Each member gets a random latent vector that modulates the network's internal features, so members differ only in their noise. The ensemble starts from the trained deterministic checkpoint and is fine-tuned with 4 members per input.
+
+\section{The loss, and how it relates to matching distributions}
+\textbf{A distribution term on top of MSE.} My deterministic models are trained on latitude-weighted MSE, which makes
+them predict the conditional mean. That smooths the tails: the model under-predicts extreme heat, and the spread of
+its predicted temperatures comes out too narrow. So I have been experimenting by hand with an extra term that pulls the
+distribution of predicted temperatures toward the observed one:
+\begin{equation}
+\mathcal{L}_{\mathrm{det}} = \tfrac{1}{N}\textstyle\sum_{t}(\hat{y}_t - y_t)^2 + \lambda\, D\big(\hat{P},\, P_{\mathrm{obs}}\big).
+\end{equation}
+Here $\hat{P}$ is the distribution of predicted temperatures pooled over time, $P_{\mathrm{obs}}$ is the observed one,
+and $D$ can be a quantile loss, a Wasserstein distance or a KL divergence. It is close in spirit to quantile mapping,
+the usual bias correction in statistical downscaling, but built into training. These runs are exploratory, so I report no numbers from them here. Two caveats: the term matches the histogram over time and not the timing, so a model
+could get the right number of hot days on the wrong dates; and $\lambda$ is a trade-off, since pushing the tails usually costs RMSE.
+
+\textbf{The probabilistic version.} The more principled route is to make the model probabilistic and train it on
+CRPS, which is what my ensemble does. Its loss has no MSE term:
+\begin{equation}
+\mathcal{L} = \mathrm{CRPS}_\alpha + 0.5\,\mathrm{twCRPS}_{\mathrm{TMP}} + 0.5\,\overline{\mathrm{CRPS}}_{2,4,8}.
+\end{equation}
+For a predictive CDF $F$ and an observation $y$,
+\begin{equation}
+\mathrm{CRPS}(F,y)=\int_{-\infty}^{\infty}\big(F(z)-\1\{y\le z\}\big)^2\,dz=\E|X-y|-\tfrac12\E|X-X'|,\qquad X,X'\sim F .
+\end{equation}
+With an ensemble I use the ``almost fair'' estimator from AIFS-CRPS \cite{fair,aifs} ($\alpha=0.95$); its spread term
+stops members collapsing onto the mean. The heat term in (2) is the
+threshold-weighted CRPS \cite{gr11,allen}:
+\begin{equation}
+\mathrm{twCRPS}(F,y;t)=\int_{t}^{\infty}\big(F(z)-\1\{y\le z\}\big)^2\,dz=\mathrm{CRPS}\big(\max(X,t),\,\max(y,t)\big).
+\end{equation}
+I set $t$ to the 95th percentile of 2\,m temperature at each pixel over 2000--2017, all seasons, using the 00 and
+12\,UTC fields (mean 302\,K, range 269--320\,K). The last term in (2) is the CRPS of 2-, 4- and 8-pixel block averages.
+
+\textbf{How the two connect.} Both target a distribution rather than the mean, but at different levels. CRPS is
+conditional: it scores each forecast distribution $F$ against the one temperature $y$ that occurred, so the model has
+to output an ensemble at every time step, and it rewards forecasts that are both sharp and calibrated. For a
+deterministic forecast it reduces to the absolute error. The term in (1) is unconditional: the model stays
+deterministic, and only its outputs pooled over time have to follow the observed distribution. Averaged over many
+forecasts, CRPS pulls $F$ toward the true conditional distribution $G$. Like the log score, it is strictly proper
+\cite{gr07}, so the expected score is lowest only when $F=G$, but the two measure the gap differently:
+\begin{equation}
+\E_G[-\log f(y)]-\E_G[-\log g(y)]=\mathrm{KL}(G\,\|\,F),\qquad
+\E_G[\mathrm{CRPS}(F,y)]-\E_G[\mathrm{CRPS}(G,y)]=\int (F-G)^2\,dz .
+\end{equation}
+Training on the log score minimises KL, training on CRPS minimises the squared Cram\'er distance, and the twCRPS keeps
+only the part above $t$. This is also why KL suits the pooled term but not the per-forecast one. Pooled over many time steps there are enough samples to estimate a density, while 4 members per forecast do not define one, and KL is
+infinite when the forecast puts no mass where the observation lands, which happens often in the tail.
+
+\section{Results on the 2019 test year}
+\begin{table}[!ht]\centering\footnotesize
+\begin{tabular}{lcccc@{\hspace{2em}}lcccc}
+\toprule
+TMP RMSE (K) & 6\,h & 24\,h & 72\,h & 120\,h & TMP CRPS (K) & 6\,h & 24\,h & 72\,h & 120\,h\\
+\midrule
+UNet, paper$^\dagger$ & 1.12 & 1.43 & 1.72 & 1.95 & Diffusion UNet, paper$^\dagger$ & 0.50 & 0.83 & 1.09 & 1.28\\
+GraphCast, paper$^\dagger$ & 0.95 & 1.18 & 1.47 & 1.70 & UNet ensemble (16) & 0.50 & 0.62 & 0.85 & 1.01\\
+UNet, ours & 1.13 & 1.44 & 2.00 & 2.36 & Graph ensemble (8) & \textbf{0.42} & \textbf{0.54} & \textbf{0.68} & \textbf{0.73}\\
+Graph transf., 1-step & 0.94 & 1.24 & 1.58 & 1.69 & & & & & \\
+Graph transf., 4-step & \textbf{0.94} & 1.21 & 1.53 & \textbf{1.64} & & & & & \\
+\bottomrule
+\end{tabular}
+\caption{Test year 2019, whole domain. $^\dagger$Read off the paper's figures, accurate to about one grid tick.
+Ensemble members in brackets. Spread/skill ratio of the graph ensemble is 0.72--0.78, so it is under-dispersive.}
+\end{table}
+
+\begin{table}[!ht]\centering\footnotesize
+\begin{tabular}{lccc@{\hspace{2em}}ccc@{\hspace{2em}}ccc}
+\toprule
+& \multicolumn{3}{c}{Hot-day RMSE (K)} & \multicolumn{3}{c}{Hot-day bias (K)} & \multicolumn{3}{c}{BSS, TMP$>40^\circ$C}\\
+Lead & 24\,h & 72\,h & 120\,h & 24\,h & 72\,h & 120\,h & 24\,h & 72\,h & 120\,h\\
+\midrule
+Persistence & 1.62 & 2.78 & 3.41 & $-0.10$ & $-0.64$ & $-1.19$ & 0.17 & $-0.44$ & $-0.72$\\
+UNet ensemble mean (16) & 1.60 & 2.41 & 2.93 & $-0.60$ & $-0.86$ & $-0.91$ & 0.43 & 0.17 & 0.04\\
+Graph transf., 4-step & 1.35 & 1.94 & 2.14 & $-0.49$ & $-0.80$ & $-0.76$ & 0.32 & 0.07 & $-0.02$\\
+Graph ensemble mean (16) & \textbf{1.32} & \textbf{1.82} & \textbf{2.02} & $-0.45$ & $-0.78$ & $-0.80$ & \textbf{0.53} & \textbf{0.34} & \textbf{0.24}\\
+\bottomrule
+\end{tabular}
+\caption{Heat extremes, 2019, forecasts started at 00 and 12 UTC. Hot days are valid times when at least 25\% of land
+in the north-west heat belt ($22$--$32^\circ$N, $68$--$80^\circ$E) exceeds $40^\circ$C (64 forecasts per lead).
+The Brier skill score (BSS) is over all land in the domain, relative to a day-of-year climatology.}
+\end{table}
+
+The 4-step graph transformer matches the paper's GraphCast at 6\,h and does better at 120\,h, but it is still
+0.03--0.06\,K worse at 24--72\,h. The graph ensemble has the lowest temperature CRPS at every lead, 35--43\% below the
+paper's diffusion model from 24\,h on. It also gives the best probabilities above $40^\circ$C (BSS 0.24 at 120\,h).
+
+The result that bothers me most is the hot-day cold bias: all three models in Table 2 are about 0.8\,K too cold
+over the heat belt at 72--120\,h, even though both ensembles were trained with the tail term. Some of this is expected,
+since verifying only on observed hot days pulls any forecast that behaves like a mean toward the cold side, and the
+deterministic UNet stays within 0.4\,K. I don't yet know how much is model error, but it is the kind of bias (1) targets.
+
+Adding the ERA5-Land fields has not paid off so far. The 1-step graph transformer with land inputs did better on the
+validation year, but on 2019 it is only better at 6\,h (0.92 against 0.94\,K) and falls behind at 72\,h (1.62 against
+1.58\,K) and 120\,h (1.75 against 1.69\,K). The model has to forecast the land fields too, so their errors may feed back into temperature, but I have not tested that.
+
+\textbf{Caveats and next steps.} I have not isolated the effect of the twCRPS term, because my only run without it used
+the incomplete data. The ensemble spread is too narrow. My graph models are also bigger than the paper's: 59M parameters
+for the deterministic model and 85M for the ensemble, 2--3 times its budget. Next I plan to ablate the twCRPS and
+multi-scale terms, turn my distribution-matching runs into a proper comparison with twCRPS on the same data, and
+test the land-coupled models on the 2019 heat waves.
+
+\vspace{-0.5em}
+\begin{multicols}{2}
+\begin{thebibliography}{9}\scriptsize
+\setlength{\itemsep}{0pt}\setlength{\parsep}{0pt}\setlength{\parskip}{0pt}
+\bibitem{iwb} T.~Nguyen, H.~Singh, N.~Naharas, L.~Bandarkar and A.~Grover, IndiaWeatherBench: a dataset and benchmark for data-driven regional weather forecasting over India, arXiv:2509.00653, 2025.
+\bibitem{era5land} J.~Mu\~noz-Sabater et al., ERA5-Land: a state-of-the-art global reanalysis dataset for land applications, \emph{Earth Syst.~Sci.~Data} 13:4349--4383, 2021.
+\bibitem{graphcast} R.~Lam et al., Learning skillful medium-range global weather forecasting, \emph{Science} 382:1416--1421, 2023.
+\bibitem{qknorm} M.~Dehghani et al., Scaling vision transformers to 22 billion parameters, \emph{ICML}, 2023.
+\bibitem{fair} C.~A.~T.~Ferro, Fair scores for ensemble forecasts, \emph{Q.~J.~R.~Meteorol.~Soc.} 140:1917--1923, 2014.
+\bibitem{aifs} S.~Lang et al., AIFS-CRPS: ensemble forecasting using a model trained with a loss function based on the continuous ranked probability score, arXiv:2412.15832, 2024.
+\bibitem{gr07} T.~Gneiting and A.~E.~Raftery, Strictly proper scoring rules, prediction, and estimation, \emph{JASA} 102:359--378, 2007.
+\bibitem{gr11} T.~Gneiting and R.~Ranjan, Comparing density forecasts using threshold- and quantile-weighted scoring rules, \emph{J.~Bus.~Econ.~Stat.} 29:411--422, 2011.
+\bibitem{allen} S.~Allen, D.~Ginsbourger and J.~Ziegel, Evaluating forecasts for high-impact events using transformed kernel scores, \emph{SIAM/ASA J.~Uncertain.~Quantif.} 11:906--940, 2023.
+\end{thebibliography}
+\end{multicols}
+\end{document}

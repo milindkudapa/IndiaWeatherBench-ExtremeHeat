@@ -11,6 +11,16 @@ This directory contains the setup for training a UNet model for regional weather
 - ✓ Baseline UNet model trained (100 epochs, 37 variables)
 - ✓ ERA5-Land integration pipeline implemented (ready for deployment)
 
+## Layout (reorganized 2026-10-06)
+
+- `replication/` — **current work**: paper-faithful retraining + test-2019 evaluation scripts, logs, results, and the investigation write-up (`replication/README.md`). Start here.
+- `configs/`, `scripts/`, `IndiaWeatherBench/`, `notebooks/`, `paper/` — original project files, unchanged.
+- `archive_baseline_unet/`, `checkpoints_era5land/` — the two trained checkpoints used by the notebooks.
+- `docs/legacy/` — the Nov/Dec 2025 status write-ups (CDS setup, ERA5-Land integration, DDP/NaN fix notes).
+- `archive/` — stray run directories moved out of the root (duplicate baseline checkpoints, aborted run, root wandb/ipynb caches).
+- `data` -> `/burg/glab/users/mck2199/IndiaWeatherBench` (scratch); `venv` -> scratch venv.
+- `logs/` — SLURM/wandb logs of the original runs. New runs log to `replication/logs/`.
+
 ## Quick Start
 
 ### 1. Create directories
@@ -140,8 +150,8 @@ The project has been expanded to integrate soil moisture and land surface variab
 **Status**: Implementation complete, ready for data download and processing
 
 **Key Documents**:
-- [ERA5LAND_INTEGRATION.md](ERA5LAND_INTEGRATION.md) - Complete integration documentation
-- [CDS_API_SETUP.md](CDS_API_SETUP.md) - CDS API setup instructions
+- [ERA5LAND_INTEGRATION.md](docs/legacy/ERA5LAND_INTEGRATION.md) - Complete integration documentation
+- [CDS_API_SETUP.md](docs/legacy/CDS_API_SETUP.md) - CDS API setup instructions
 - [archive_baseline_unet/BASELINE_METRICS.md](archive_baseline_unet/BASELINE_METRICS.md) - Baseline model performance
 
 **Quick Start for ERA5-Land Integration**:

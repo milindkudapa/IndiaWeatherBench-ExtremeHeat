@@ -2,7 +2,7 @@ from typing import Iterable, List
 import torch
 from torch import nn
 from india_benchmark.models.networks.cnn_blocks import (
-    DownBlock, Downsample, MiddleBlock, UpBlock, Upsample, PositionalEmbedding, get_activation
+    DownBlock, Downsample, MiddleBlock, UpBlock, Upsample, PositionalEmbedding, ResidualBlock, get_activation
 )
 
 # Largely based on https://github.com/pdearena/pdearena/blob/main/pdearena/modules/twod_unet.py
@@ -22,17 +22,29 @@ class Unet(nn.Module):
         n_blocks: int = 2,
         diffusion_model: bool = False,
         noise_embedding_channels: int = 128,
+        latent_dim: int = 0,
     ) -> None:
         super().__init__()
         self.in_channels = n_input_steps * len(variables)
         self.out_channels = len(variables)
         self.hidden_channels = hidden_channels
         self.diffusion_model = diffusion_model
+        self.latent_dim = latent_dim
+        # FiLM conditioning inside every ResidualBlock is shared by the diffusion model (noise level
+        # via `noise_labels`) and the CRPS ensemble model (latent noise vector via `latent`,
+        # see boundary_forcing_crps_module.py).
+        conditioned = diffusion_model or latent_dim > 0
         
         if diffusion_model:
             self.map_noise = PositionalEmbedding(num_channels=hidden_channels, endpoint=True)
             self.map_layer = nn.Sequential(
                 nn.Linear(hidden_channels, noise_embedding_channels),
+                get_activation(activation),
+                nn.Linear(noise_embedding_channels, noise_embedding_channels),
+            )
+        if latent_dim > 0:
+            self.map_latent = nn.Sequential(
+                nn.Linear(latent_dim, noise_embedding_channels),
                 get_activation(activation),
                 nn.Linear(noise_embedding_channels, noise_embedding_channels),
             )
@@ -59,7 +71,7 @@ class Unet(nn.Module):
                         activation=activation,
                         norm=norm,
                         dropout=dropout,
-                        diffusion_model=diffusion_model,
+                        diffusion_model=conditioned,
                         noise_embedding_channels=noise_embedding_channels,
                     )
                 )
@@ -78,7 +90,7 @@ class Unet(nn.Module):
             activation=activation,
             norm=norm,
             dropout=dropout,
-            diffusion_model=diffusion_model,
+            diffusion_model=conditioned,
             noise_embedding_channels=noise_embedding_channels,
         )
 
@@ -99,7 +111,7 @@ class Unet(nn.Module):
                         activation=activation,
                         norm=norm,
                         dropout=dropout,
-                        diffusion_model=diffusion_model,
+                        diffusion_model=conditioned,
                         noise_embedding_channels=noise_embedding_channels,
                     )
                 )
@@ -113,7 +125,7 @@ class Unet(nn.Module):
                     activation=activation,
                     norm=norm,
                     dropout=dropout,
-                    diffusion_model=diffusion_model,
+                    diffusion_model=conditioned,
                     noise_embedding_channels=noise_embedding_channels,
                 )
             )
@@ -131,11 +143,22 @@ class Unet(nn.Module):
             self.norm = nn.Identity()
         self.final = nn.Conv2d(in_channels, self.out_channels, kernel_size=3, padding=1)
 
-    def forward(self, x, noise_labels=None):
+        if latent_dim > 0 and not diffusion_model:
+            # Zero FiLM layers: scale + 1 = 1 and shift = 0 for every latent, so the network starts
+            # exactly as the deterministic UNet (and can load its weights with strict=False).
+            for m in self.modules():
+                if isinstance(m, ResidualBlock):
+                    nn.init.zeros_(m.noise_affine.weight)
+                    nn.init.zeros_(m.noise_affine.bias)
+
+    def forward(self, x, noise_labels=None, latent=None):
         if len(x.shape) == 5:  # x.shape = [B,T,C,H,W]
             x = x.flatten(1, 2)
         
-        if noise_labels is not None:
+        if latent is not None:
+            assert noise_labels is None, "pass either noise_labels (diffusion) or latent (ensemble)"
+            noise_emb = self.map_latent(latent)  # (B, noise_embedding_channels)
+        elif noise_labels is not None:
             noise_emb = self.map_noise(noise_labels)
             noise_emb = (
                 noise_emb.reshape(noise_emb.shape[0], 2, -1).flip(1).reshape(*noise_emb.shape)

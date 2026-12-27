@@ -61,3 +61,7 @@ temp/
 *.hdf5
 *.h5
 
+
+# symlinked venv + moved stray wandb dir
+venv
+archive/wandb_root_stray/
